@@ -1,5 +1,31 @@
 # Audit ADSW100 prima della v2.0.0
 
+## Salvataggio Web mirato e comando RELAY_EN
+
+- Riprodotto su host il rifiuto pre-scrittura della vecchia validazione dell’intero candidato con DNS IPv4 legacy estraneo alla patch. Confermato il mapping `sourceMode` → `CFG_SOURCE_MODE` → 0x1A, distinto da `portMode` → 0x27. Nella nuova versione la validazione e la persistenza riguardano i soli campi richiesti. La causa specifica della singola unità è da verificare con la traccia `web?` sul banco.
+- Read-back prima della pubblicazione RAM e distinzione fra BUSY, timeout, errore I/O e mismatch. Patch identica verificata senza nuove scritture. B6 rinvia il salvataggio, E8 è revocato da una modifica effettiva e C3 è ripreso tramite il percorso EEPROM esistente.
+- Lo schema collega PE4 / RL_ENABLE al monostabile 74LVC1G123 che produce RELAY_EN. CONN mostra la presenza del retrigger recente del MCU. La temporizzazione del comando resta quella esistente e il firmware non riceve feedback dall’uscita del monostabile.
+
+## Integrazione HTTP embedded — 29 novembre 2026
+
+- Confermato. ROM generata con allowlist dei cinque asset di produzione. HTTPD/FS della stessa versione lwIP 2.2.1 del progetto, API senza demo e rete unica. Status e Monitor usano i dati dei driver, con cache LAN9303 e stato CONN ignoto finché confermato sul frontale.
+- Confermato su host. GET e POST su TCP loopback lwIP reale, asset in ROM, validazione dei frame e POST frammentato, EEPROM/BUSY, identità, frame DMX corti e da 512 slot. Il candidato EEPROM è verificato prima della pubblicazione RAM. Le suite host di stabilizzazione, NFC e diagnostica e le build ARM Debug/Release sono passate.
+- Rischio da misurare. L’I/O EEPROM continua a usare le primitive sincrone in main. Il nuovo campionatore LAN9303 cede fra gruppi MDIO, ogni transazione ha un limite di 2 ms. Il TX Ethernet HAL preesistente conserva il timeout di 20 ms. Testare le latenze sotto stress, incluse scritture EEPROM e protocolli real-time.
+- Pendente. Programmazione in DFU ROM con DMX scollegato e verifica sul banco secondo la [sequenza WebUI](../WebUI/README.md#collaudo-su-banco).
+
+## Finalizzazione Web UI e telemetria — 29 novembre 2026
+
+- Confermato dallo schema rev. 1.1. IN 01/02/03/04 sono PE5/6/8/7, attivi bassi con pull-up esterni. Inizializzazione PE8 in USER CODE e getter su snapshot di GPIOE. Le definizioni generate non vengono usate per numerare gli ingressi.
+- Confermato da RSH7, schema e datasheet. PHY1/J1 e PHY2/J3 hanno contatori separati RX/TX OK. Nuova lettura diagnostica ADSW100 con validità per link e attività, fuori dal percorso Ethernet operativo. La modalità LED fisica resta 10b con LED0/1/3/4. Restano da misurare costo MDIO e comportamento sul banco.
+- Confermato su host. Web UI senza demo e senza provisioning, adapter HTTP locale, sette test JS e test C con 16 combinazioni GPIO e fault MDIO. Cinque viste verificate nel browser con API assenti, fixture HTTP e perdita di connessione. Suite host stabilizzazione e NFC superate. Build ARM Release completata.
+- Pendente. Collegamento dei getter ai cinque endpoint, snapshot dei LED semantici, pubblicazione fsdata e collaudo fisico. Vedi [contratto HTTP](../WebUI/API.md).
+
+## Web UI autonoma — 29 novembre 2026
+
+- Confermato su host. Le cinque viste in `WebUI/` usano Bootstrap 5.3.3 locale, tema Dark/Light e adapter demo. I form salvano soltanto in memoria. Sei test dell'adapter e prova nel browser a 1440, 768, 390 e 320 px. Navigazione, temi, 512 slot, branding, stati offline, configurazione e rete verificati.
+- Confermato da sorgenti. LAN9303 legge entrambi i PHY ma usa un link aggregato, senza attività esportata per porta. Il progetto CubeMX espone IN_01–IN_03, mentre la presenza e il binding di IN 4 richiedono conferma. Lo stato dei relè è logico, senza riscontro dei contatti.
+- Proposta per il prossimo incremento. [Contratto HTTP](../WebUI/API.md) per identità, runtime, Monitor, configurazione condivisa e diagnostica. Pubblicazione lwIP, misure sul target e convalida fisica di pin, LED e porte pendenti.
+
 ## Diagnosi sul banco dopo Init Memory
 
 Il log utente riporta `FOREIGN_OR_INVALID`, indirizzo confermato 02, capacità

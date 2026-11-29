@@ -97,13 +97,16 @@ I2C_HandleTypeDef hi2c1;
 static uint8_t memory[256];
 static bool fail_read,fail_write;
 static unsigned writes;
+static unsigned corrupt_readback_after;
+static HAL_StatusTypeDef injected_read_status;
+static unsigned injected_read_address;
 static int fail_at = -1;
 static unsigned io_count;
 static bool io_fail(void) { return fail_at >= 0 && io_count++ == (unsigned)fail_at; }
 #define I2C_MEMADD_SIZE_8BIT 1
 static void HAL_Delay(unsigned n) {(void)n;}
 static HAL_StatusTypeDef HAL_I2C_IsDeviceReady(I2C_HandleTypeDef *h,unsigned a,unsigned t,unsigned ms) {(void)h;(void)a;(void)t;(void)ms;return io_fail()?HAL_ERROR:HAL_OK;}
-static HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h,unsigned a,unsigned m,unsigned sz,uint8_t *b,unsigned n,unsigned ms) {(void)h;(void)a;(void)sz;(void)ms;if(fail_read || io_fail())return HAL_ERROR;memcpy(b,memory+m,n);return HAL_OK;}
+static HAL_StatusTypeDef HAL_I2C_Mem_Read(I2C_HandleTypeDef *h,unsigned a,unsigned m,unsigned sz,uint8_t *b,unsigned n,unsigned ms) {(void)h;(void)a;(void)sz;(void)ms;if(fail_read || io_fail())return HAL_ERROR;if(injected_read_status!=HAL_OK && m==injected_read_address)return injected_read_status;memcpy(b,memory+m,n);if(corrupt_readback_after && writes>=corrupt_readback_after && m==0 && n==40) b[0]^=1;return HAL_OK;}
 static HAL_StatusTypeDef HAL_I2C_Mem_Write(I2C_HandleTypeDef *h,unsigned a,unsigned m,unsigned sz,uint8_t *b,unsigned n,unsigned ms) {(void)h;(void)a;(void)sz;(void)ms;if(fail_write || io_fail())return HAL_ERROR;assert(m+n<=128);memcpy(memory+m,b,n);writes++;return HAL_OK;}
 static uint32_t hardware_uid[3]={1,2,3};
 #define UID_BASE ((uintptr_t)hardware_uid)
@@ -313,7 +316,74 @@ int main(void) {
  fail_read=true;dmx_address=100;assert(EE_LoadConfig()==HAL_ERROR && dmx_address==100);fail_read=false;
  fail_write=true;dmx_address=200;assert(EE_SaveConfig()!=HAL_OK);fail_write=false;
  assert(EE_SaveConfig()==HAL_OK);dmx_address=1;assert(EE_LoadConfig()==HAL_OK && dmx_address==200);
- assert(memory[2]==EE_CFG_VERSION && memory[0x1B]==255 && memory[0xFA]==255);return 0;
+ assert(memory[2]==EE_CFG_VERSION && memory[0x1B]==255 && memory[0xFA]==255);
+ lcd_backlight=150;assert(EE_SaveConfig()==HAL_OK);
+ uint32_t candidate[CFG_PARAMETER_COUNT];
+ for(unsigned i=0;i<CFG_PARAMETER_COUNT;i++) assert(CFG_GetValue((cfg_parameter_t)i,&candidate[i]));
+ candidate[CFG_DMX_ADDRESS]=512;
+ fail_read=true;count=writes;
+ assert(EE_SaveConfigCandidate(candidate, 1u << CFG_DMX_ADDRESS)!=HAL_OK && dmx_address==200 && writes==count);
+ fail_read=false;fail_write=true;
+ assert(EE_SaveConfigCandidate(candidate, 1u << CFG_DMX_ADDRESS)!=HAL_OK && dmx_address==200);
+ fail_write=false;
+ ee_nfc_bus_reserved=true;
+ assert(EE_SaveConfigCandidate(candidate, 1u << CFG_DMX_ADDRESS)==HAL_BUSY && dmx_address==200);
+ ee_nfc_bus_reserved=false;
+ assert(EE_SaveConfigCandidate(candidate, 1u << CFG_DMX_ADDRESS)==HAL_OK && dmx_address==200 && lcd_backlight==150);
+ assert(EE_LoadConfig()==HAL_OK && dmx_address==512 && lcd_backlight==150);
+ /* DHCP può conservare DNS legacy accettato al load ma rifiutato da un SET.
+    La patch Source Mode deve cambiare soltanto 0x1A. */
+ memset(memory+EE_OFFS_DNS2,0xFF,4);
+ assert(EE_LoadConfig()==HAL_OK && dmx_mode==2 && !CFG_ValidateValue(CFG_DNS2,dns2));
+ assert(CFG_GetValue(CFG_DNS2,&candidate[CFG_DNS2]));
+ uint8_t before[256]; memcpy(before,memory,sizeof before);
+ const unsigned sequence[]={3,0,1,2};
+ for(unsigned i=0;i<4;i++) {
+  candidate[CFG_SOURCE_MODE]=sequence[i];
+  unsigned old=dmx_mode;
+  assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_OK && dmx_mode==old);
+  assert(EE_LoadConfig()==HAL_OK && dmx_mode==sequence[i]);
+  assert(dmx_port_mode==DMX_PORT_IN && lcd_backlight==150);
+  before[EE_OFFS_DMX_MODE]=sequence[i];assert(!memcmp(before,memory,sizeof before));
+  count=writes;
+  assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_OK && writes==count);
+ }
+ for(unsigned i=1;i<=2;i++) {
+  candidate[CFG_DMX_PORT_MODE]=i;
+  assert(EE_SaveConfigCandidate(candidate,1u<<CFG_DMX_PORT_MODE)==HAL_OK);
+  assert(EE_LoadConfig()==HAL_OK && dmx_port_mode==i && dmx_mode==2);
+  before[EE_OFFS_DMX_PORT_MODE]=EE_DMX_PORT_TAG|i;assert(!memcmp(before,memory,sizeof before));
+ }
+ ee_nfc_meta_t meta={.state=EE_NFC_REQUEST,.revision=10,.request=4,.crc=25};
+ assert(EE_NfcStore(&meta)==HAL_OK);
+ candidate[CFG_SOURCE_MODE]=3;count=writes;
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_BUSY && writes==count && dmx_mode==2);
+ meta.state=EE_NFC_INIT_TAG;assert(EE_NfcStore(&meta)==HAL_OK);
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_OK && dmx_mode==2);
+ assert(EE_NfcRead(&meta)==1 && meta.state==EE_NFC_LOCAL && meta.revision==11 && meta.request==4 && meta.crc==25);
+ assert(EE_LoadConfig()==HAL_OK && dmx_mode==3);
+ count=writes;
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_OK && writes==count);
+ nfc_local_live=false;
+ candidate[CFG_SOURCE_MODE]=2;injected_read_address=0x28;
+ injected_read_status=HAL_BUSY;
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_BUSY && writes==count && dmx_mode==3);
+ injected_read_status=HAL_TIMEOUT;
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_TIMEOUT && writes==count && dmx_mode==3);
+ injected_read_status=HAL_OK;
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_OK);
+ assert(EE_NfcRead(&meta)==1 && meta.state==EE_NFC_LOCAL && meta.revision==12);
+ assert(EE_LoadConfig()==HAL_OK && dmx_mode==2);
+ nfc_local_live=false;candidate[CFG_SOURCE_MODE]=0;corrupt_readback_after=writes+1;
+ /* Prova mirata del read-back finale senza un commit metadati intermedio. */
+ memset(memory+0x28,0xFF,16);
+ assert(EE_SaveConfigCandidate(candidate,1u<<CFG_SOURCE_MODE)==HAL_ERROR && dmx_mode==2);
+ char web_detail[80];EE_FormatCandidateDiagnostics(web_detail,sizeof web_detail);
+ assert(strstr(web_detail,"stage=readback") && strstr(web_detail,"verify=0"));
+ corrupt_readback_after=0;
+ assert(EE_LoadConfig()==HAL_OK && dmx_mode==0);
+
+ return 0;
 }
 '''
 
@@ -465,6 +535,7 @@ static unsigned tx_calls;
 static bool mock_nfc_enabled=true;
 void NFC_SetEnabled(bool enabled) {mock_nfc_enabled=enabled;}
 void Startup_FormatDiagnostics(char *out,size_t capacity) {snprintf(out,capacity,"boot=mock\r\n");}
+void WebServer_FormatDiagnostics(char *out,size_t capacity) {snprintf(out,capacity,"web=mock\r\n");}
 void NFC_FormatLiveDiagnostics(char *out,size_t capacity) {snprintf(out,capacity,"i2c=mock\r\n");}
 void NFC_FormatBusDiagnostics(char *out,size_t capacity) {snprintf(out,capacity,"i2c=mock\r\n");}
 void NFC_FormatDiagnostics(char *out,size_t capacity) {snprintf(out,capacity,"nfc=mock\r\n");}
@@ -489,7 +560,7 @@ int main(void) {
  unsigned diagnostic_writes=writes;
  command("nfc=0\n","OK VOLATILE CHECK i2c?\r\n");assert(!mock_nfc_enabled);
  command("i2c?\n","i2c=mock\r\n");command("boot?\n","boot=mock\r\n");
- char ee_diag[256];EE_FormatDiagnostics(ee_diag,sizeof ee_diag);command("ee?\n",ee_diag);
+ char ee_diag[256];EE_FormatDiagnostics(ee_diag,sizeof ee_diag);command("ee?\n",ee_diag);command("web?\n","web=mock\r\n");
  command("nfc=1\n","OK VOLATILE CHECK i2c?\r\n");assert(mock_nfc_enabled && writes==diagnostic_writes);
  /* Reader boot: query consumate senza essere interpretate come token/setter. */
  char boot_line[160];mock_time_progress=true;

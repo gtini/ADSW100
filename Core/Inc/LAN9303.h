@@ -42,6 +42,19 @@ uint8_t           LAN9303_IsLinkUp(uint8_t phy_addr);
 
 int32_t LAN9303_GetLinkState(void);
 
+typedef struct
+{
+    uint8_t link_valid;
+    uint8_t link_up;
+    uint8_t activity_valid;
+    uint32_t activity_count;
+} LAN9303_PortDiagnostics;
+
+/* Main: un gruppo MDIO alla volta, contatori RX/TX read-to-clear. */
+void LAN9303_DiagnosticsService(void);
+/* Main: copia cache senza I/O. out[0] = J1/PHY1, out[1] = J3/PHY2. */
+void LAN9303_ReadPortDiagnostics(LAN9303_PortDiagnostics out[2]);
+
 void LAN9303_DumpPhyRegisters(uint8_t phy_addr);
 void LAN9303_LogSnapshotEvery3s(void);
 void LAN9303_DumpLedCfg(void);

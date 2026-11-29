@@ -185,7 +185,7 @@ static const uint8_t s_prio_tbl[6][3] =
 };
 
 /* Seleziona livelli completi pubblicati, mai il buffer UART in costruzione. */
-static uint16_t Relay_GetSource(uint8_t proto, const uint8_t **data)
+uint16_t Relay_GetSource(uint8_t proto, const uint8_t **data)
 {
     *data = NULL;
     if (proto == 0)

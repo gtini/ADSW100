@@ -39,6 +39,9 @@ extern "C" {
 void MX_GPIO_Init(void);
 
 /* USER CODE BEGIN Prototypes */
+void GPIO_DigitalInputsInit(void);
+/* Dopo MX_GPIO_Init e GPIO_DigitalInputsInit, bit 0..3 = IN 01..04 attivi. */
+uint8_t GPIO_DigitalInputsActiveMask(void);
 
 /* USER CODE END Prototypes */
 

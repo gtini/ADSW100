@@ -15,6 +15,7 @@ void Network_InitAfterLwip(void);         // registra link_cb + applica cfg iniz
 void Network_PrintStatus(void);           // stampa stato rete
 
 void NETLED_OnLinkChange(bool up);
+const char *NET_LED_State(void);
 void NetworkTask(void);
 void NETLED_HookNetif(struct netif *n);
 void NET_ScheduleApply(void);

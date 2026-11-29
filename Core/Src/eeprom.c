@@ -13,6 +13,8 @@ static uint16_t ee_last_write_address, ee_last_write_length;
 static uint8_t ee_last_meta_state;
 static int ee_last_meta_result;
 static uint32_t ee_write_attempts;
+static const char *ee_write_stage;
+static int EE_NfcReadStatus(ee_nfc_meta_t *meta, HAL_StatusTypeDef *status);
 
 
 uint8_t dmx_port_mode = DMX_PORT_IN;
@@ -83,6 +85,7 @@ HAL_StatusTypeDef EE_Read(uint16_t memAddr, uint8_t* buf, uint16_t len)
 
 static HAL_StatusTypeDef EE_WriteImpl(uint16_t memAddr, const uint8_t* buf, uint16_t len)
 {
+    ee_write_stage = "write-gate";
     if (!buf) return HAL_ERROR;
     if (ee_nfc_bus_reserved) return HAL_BUSY;
     if (memAddr > 128u || len > 128u - memAddr) return HAL_ERROR;
@@ -94,9 +97,12 @@ static HAL_StatusTypeDef EE_WriteImpl(uint16_t memAddr, const uint8_t* buf, uint
         !(memAddr == EE_OFFS_VERSION && len == 1))
     {
         ee_nfc_meta_t meta;
-        int valid = EE_NfcRead(&meta);
+        HAL_StatusTypeDef io;
+        ee_write_stage = "nfc-read";
+        int valid = EE_NfcReadStatus(&meta, &io);
         ee_last_meta_result = valid;
-        if (valid < 0) return HAL_ERROR;
+        ee_last_meta_state = 0;
+        if (valid < 0) return io == HAL_OK ? HAL_ERROR : io;
         if (valid > 0)
         {
             ee_last_meta_state = meta.state;
@@ -107,11 +113,15 @@ static HAL_StatusTypeDef EE_WriteImpl(uint16_t memAddr, const uint8_t* buf, uint
                 /* Nuova azione locale esplicita: non riprende una richiesta NFC.
                    Verifica l'intera configurazione prima di aprire una nuova revisione. */
                 uint8_t saved[40];
-                if (EE_ReadConfigSnapshot(saved) != HAL_OK) return HAL_ERROR;
+                ee_write_stage = "nfc-resume";
+                io = EE_ReadConfigSnapshot(saved);
+                if (io != HAL_OK) return io;
             }
             uint8_t old[40];
             uint16_t count = len < 0x28u - memAddr ? len : 0x28u - memAddr;
-            if (EE_Read(memAddr, old, count) != HAL_OK) return HAL_ERROR;
+            ee_write_stage = "nfc-compare";
+            io = EE_Read(memAddr, old, count);
+            if (io != HAL_OK) return io;
             if (resumed_local || (memcmp(old, buf, count) &&
                 (meta.state == EE_NFC_COMMITTED || meta.state == EE_NFC_INIT_TAG)))
             {
@@ -120,7 +130,12 @@ static HAL_StatusTypeDef EE_WriteImpl(uint16_t memAddr, const uint8_t* buf, uint
                 /* Un edit locale annulla il consenso Init tag pendente: mai pubblicare
                    in seguito default precedenti sopra la nuova configurazione. */
                 meta.state = EE_NFC_LOCAL;
-                if (EE_NfcStore(&meta) != HAL_OK) return HAL_ERROR;
+                io = EE_NfcStore(&meta);
+                if (io != HAL_OK)
+                {
+                    ee_write_stage = "nfc-store";
+                    return io;
+                }
                 nfc_local_live = true;
             }
         }
@@ -135,18 +150,25 @@ static HAL_StatusTypeDef EE_WriteImpl(uint16_t memAddr, const uint8_t* buf, uint
         uint16_t chunk = (uint16_t)(page - ((memAddr + off) % page));
         if (chunk > (len - off)) chunk = (uint16_t)(len - off);
 
+        ee_write_stage = "write-data";
         HAL_StatusTypeDef st = HAL_I2C_Mem_Write(&hi2c1, (EE_I2C_ADDR_7B << 1),
                                 (uint16_t)(memAddr + off),
                                 I2C_MEMADD_SIZE_8BIT,
                                 (uint8_t*)&buf[off], chunk, 100);
         if (st != HAL_OK) return st;
 
+        ee_write_stage = "write-ack";
         st = EE_WaitWrite();
         if (st != HAL_OK) return st;
         uint8_t verify[8];
+        ee_write_stage = "write-readback";
         st = EE_Read((uint16_t)(memAddr + off), verify, chunk);
         if (st != HAL_OK) return st;
-        if (memcmp(verify, buf + off, chunk) != 0) return HAL_ERROR;
+        if (memcmp(verify, buf + off, chunk) != 0)
+        {
+            ee_write_stage = "write-mismatch";
+            return HAL_ERROR;
+        }
 
         off = (uint16_t)(off + chunk);
     }
@@ -383,14 +405,35 @@ HAL_StatusTypeDef EE_LoadConfig(void)
     return HAL_OK;
 }
 
+static const char *candidate_stage = "none";
+static uint8_t candidate_address;
+static int candidate_readback = -1;
+
+/* Snapshot v3 valido, senza migrare né toccare identità di fabbrica. */
+static bool EE_CommittedConfigValid(const uint8_t *b)
+{
+    return EE_LegacyValid(b) && b[EE_OFFS_VERSION] == EE_CFG_VERSION &&
+           (b[EE_OFFS_BRAND] & 0xFCu) == EE_BRAND_TAG &&
+           (b[EE_OFFS_MENU_CODE] & 0xFEu) == EE_MENU_CODE_TAG &&
+           Brand_IsIdentityValid(b[EE_OFFS_BRAND] & 3u, b[EE_OFFS_MENU_CODE] & 1u) &&
+           (b[EE_OFFS_DMX_PORT_MODE] & 0xFCu) == EE_DMX_PORT_TAG &&
+           (b[EE_OFFS_DMX_PORT_MODE] & 3u) <= DMX_PORT_SACN_NODE;
+}
+
 /* Mantiene il gap legacy e i metadati correnti; salva i parametri esistenti.
    Il formato non è atomico a power-cut: nessun nuovo slot autorizzato. */
-static HAL_StatusTypeDef EE_StoreConfig(bool defaults, bool preserve_identity)
+static HAL_StatusTypeDef EE_StoreConfig(bool defaults, bool preserve_identity, const uint32_t *candidate, uint32_t mask)
 {
     uint8_t b[EE_OFFS_DMX_PORT_MODE + 1], verify[sizeof b];
     HAL_StatusTypeDef st = EE_Read(0, b, sizeof b);
     if (st != HAL_OK) return st;
-    if (!defaults)
+    if (candidate)
+    {
+        candidate_stage = "snapshot-invalid";
+        if (!EE_CommittedConfigValid(b)) return HAL_ERROR;
+        memcpy(verify, b, sizeof b);
+    }
+    else if (!defaults)
     {
         uint8_t identity[2];
         if (EE_U16(b) != EE_INIT_VALUE || b[EE_OFFS_VERSION] != EE_CFG_VERSION) return HAL_ERROR;
@@ -411,32 +454,73 @@ static HAL_StatusTypeDef EE_StoreConfig(bool defaults, bool preserve_identity)
         if (st != HAL_OK) return st;
     }
     EE_Put16(b, EE_INIT_VALUE);
-    b[EE_OFFS_USE_DHCP] = defaults ? CFG_DEFAULT_USE_DHCP : use_dhcp;
-    EE_Put32(b + EE_OFFS_IP, defaults ? CFG_DEFAULT_IP : ip_address);
-    EE_Put32(b + EE_OFFS_NETMASK, defaults ? CFG_DEFAULT_NETMASK : net_mask);
-    EE_Put32(b + EE_OFFS_GATEWAY, defaults ? CFG_DEFAULT_GATEWAY : gateway);
-    EE_Put32(b + EE_OFFS_DNS1, defaults ? CFG_DEFAULT_DNS1 : dns1);
-    EE_Put32(b + EE_OFFS_DNS2, defaults ? CFG_DEFAULT_DNS2 : dns2);
-    EE_Put16(b + EE_OFFS_DMX_ADDR, defaults ? CFG_DEFAULT_DMX_ADDR : dmx_address);
-    b[EE_OFFS_DMX_MODE] = defaults ? CFG_DEFAULT_DMX_MODE : dmx_mode;
-    EE_Put16(b + EE_OFFS_ARTNET_UNI, defaults ? CFG_DEFAULT_ARTNET_UNI : artnet_universe);
-    EE_Put16(b + EE_OFFS_SACN_UNI, defaults ? CFG_DEFAULT_SACN_UNI : sacn_universe);
-    b[EE_OFFS_SACN_TRANSPORT] = defaults ? CFG_DEFAULT_SACN_TRANSPORT : sacn_transport;
-    b[EE_OFFS_SACN_MIN_PRIO] = defaults ? CFG_DEFAULT_SACN_MIN_PRIO : sacn_min_prio;
-    b[EE_OFFS_LCD_BACKLIGHT] = defaults ? CFG_DEFAULT_LCD_BL : lcd_backlight;
-    b[EE_OFFS_OFF_TIMEOUT_S] = defaults ? CFG_DEFAULT_OFF_TIMEOUT_S : off_timeout_s;
-    b[EE_OFFS_PROTO_PRIORITY] = defaults ? CFG_DEFAULT_PROTO_PRIORITY : proto_priority;
-    b[EE_OFFS_DMX_PORT_MODE] = EE_DMX_PORT_TAG | (defaults ? DMX_PORT_IN : dmx_port_mode);
+    if (!candidate || (mask & (1u << CFG_USE_DHCP)))
+        b[EE_OFFS_USE_DHCP] = defaults ? CFG_DEFAULT_USE_DHCP : candidate ? candidate[CFG_USE_DHCP] : use_dhcp;
+    if (!candidate || (mask & (1u << CFG_IP)))
+        EE_Put32(b + EE_OFFS_IP, defaults ? CFG_DEFAULT_IP : candidate ? candidate[CFG_IP] : ip_address);
+    if (!candidate || (mask & (1u << CFG_MASK)))
+        EE_Put32(b + EE_OFFS_NETMASK, defaults ? CFG_DEFAULT_NETMASK : candidate ? candidate[CFG_MASK] : net_mask);
+    if (!candidate || (mask & (1u << CFG_GATEWAY)))
+        EE_Put32(b + EE_OFFS_GATEWAY, defaults ? CFG_DEFAULT_GATEWAY : candidate ? candidate[CFG_GATEWAY] : gateway);
+    if (!candidate || (mask & (1u << CFG_DNS1)))
+        EE_Put32(b + EE_OFFS_DNS1, defaults ? CFG_DEFAULT_DNS1 : candidate ? candidate[CFG_DNS1] : dns1);
+    if (!candidate || (mask & (1u << CFG_DNS2)))
+        EE_Put32(b + EE_OFFS_DNS2, defaults ? CFG_DEFAULT_DNS2 : candidate ? candidate[CFG_DNS2] : dns2);
+    if (!candidate || (mask & (1u << CFG_DMX_ADDRESS)))
+        EE_Put16(b + EE_OFFS_DMX_ADDR, defaults ? CFG_DEFAULT_DMX_ADDR : candidate ? candidate[CFG_DMX_ADDRESS] : dmx_address);
+    if (!candidate || (mask & (1u << CFG_SOURCE_MODE)))
+        b[EE_OFFS_DMX_MODE] = defaults ? CFG_DEFAULT_DMX_MODE : candidate ? candidate[CFG_SOURCE_MODE] : dmx_mode;
+    if (!candidate || (mask & (1u << CFG_ARTNET_UNIVERSE)))
+        EE_Put16(b + EE_OFFS_ARTNET_UNI, defaults ? CFG_DEFAULT_ARTNET_UNI : candidate ? candidate[CFG_ARTNET_UNIVERSE] : artnet_universe);
+    if (!candidate || (mask & (1u << CFG_SACN_UNIVERSE)))
+        EE_Put16(b + EE_OFFS_SACN_UNI, defaults ? CFG_DEFAULT_SACN_UNI : candidate ? candidate[CFG_SACN_UNIVERSE] : sacn_universe);
+    if (!candidate || (mask & (1u << CFG_SACN_TRANSPORT)))
+        b[EE_OFFS_SACN_TRANSPORT] = defaults ? CFG_DEFAULT_SACN_TRANSPORT : candidate ? candidate[CFG_SACN_TRANSPORT] : sacn_transport;
+    if (!candidate || (mask & (1u << CFG_SACN_PRIORITY)))
+        b[EE_OFFS_SACN_MIN_PRIO] = defaults ? CFG_DEFAULT_SACN_MIN_PRIO : candidate ? candidate[CFG_SACN_PRIORITY] : sacn_min_prio;
+    if (!candidate || (mask & (1u << CFG_DISPLAY_AUTO_OFF)))
+        b[EE_OFFS_LCD_BACKLIGHT] = defaults ? CFG_DEFAULT_LCD_BL : candidate ? (candidate[CFG_DISPLAY_AUTO_OFF] ? 0u : (lcd_backlight ? lcd_backlight : 1u)) : lcd_backlight;
+    if (!candidate || (mask & (1u << CFG_OFF_TIME)))
+        b[EE_OFFS_OFF_TIMEOUT_S] = defaults ? CFG_DEFAULT_OFF_TIMEOUT_S : candidate ? candidate[CFG_OFF_TIME] : off_timeout_s;
+    if (!candidate || (mask & (1u << CFG_AUTO_PRIORITY)))
+        b[EE_OFFS_PROTO_PRIORITY] = defaults ? CFG_DEFAULT_PROTO_PRIORITY : candidate ? candidate[CFG_AUTO_PRIORITY] : proto_priority;
+    if (!candidate || (mask & (1u << CFG_DMX_PORT_MODE)))
+        b[EE_OFFS_DMX_PORT_MODE] = EE_DMX_PORT_TAG | (defaults ? DMX_PORT_IN : candidate ? candidate[CFG_DMX_PORT_MODE] : dmx_port_mode);
     /* Non riscrive versione, gap o identità di fabbrica nel save ordinario. */
     for (unsigned i = 0; i < sizeof b; ++i)
     {
         if (i == EE_OFFS_VERSION || i == 0x1B || i == EE_OFFS_BRAND || i == EE_OFFS_MENU_CODE || (defaults && i < 2)) continue;
-        uint8_t old;
-        st = EE_Read(i, &old, 1);
-        if (st != HAL_OK) return st;
+        uint8_t old = candidate ? verify[i] : 0;
+        if (!candidate)
+        {
+            st = EE_Read(i, &old, 1);
+            if (st != HAL_OK) return st;
+        }
         if (old == b[i]) continue;
-        st = EE_Write(i, b + i, 1);
-        if (st != HAL_OK) return st;
+        unsigned count = 1u;
+        if (candidate)
+        {
+            /* Coalescenza dei soli byte cambiati nella stessa pagina EEPROM. */
+            unsigned end = (i | 7u) + 1u;
+            while (i + count < end && i + count < sizeof b && verify[i + count] != b[i + count])
+                ++count;
+        }
+        if (candidate)
+        {
+            candidate_stage = "write";
+            candidate_address = (uint8_t)i;
+        }
+        st = EE_Write(i, b + i, count);
+        if (st != HAL_OK)
+        {
+            if (candidate)
+            {
+                candidate_stage = ee_write_stage;
+                if (!strcmp(ee_write_stage, "write-mismatch")) candidate_readback = 0;
+            }
+            return st;
+        }
+        i += count - 1u;
     }
     if (defaults)
     {
@@ -451,9 +535,13 @@ static HAL_StatusTypeDef EE_StoreConfig(bool defaults, bool preserve_identity)
         st = EE_WriteU16(EE_OFFS_INIT, EE_INIT_VALUE);
         if (st != HAL_OK) return st;
     }
+    if (candidate) candidate_stage = "readback";
     st = EE_Read(0, verify, sizeof verify);
     if (st != HAL_OK) return st;
-    if (memcmp(b, verify, sizeof b)) return HAL_ERROR;
+    const bool matches = memcmp(b, verify, sizeof b) == 0;
+    if (candidate) candidate_readback = matches ? 1 : 0;
+    if (!matches) return HAL_ERROR;
+    if (candidate) candidate_stage = "done";
     if (defaults && nfc_local_live && !nfc_transaction)
     {
         /* Reset esplicito verificato: commette la revisione prima del reboot. */
@@ -468,12 +556,12 @@ static HAL_StatusTypeDef EE_StoreConfig(bool defaults, bool preserve_identity)
 /* Solo factory reset esplicito: nessun richiamo automatico dal load. */
 HAL_StatusTypeDef EE_InitMemory(void)
 {
-    return EE_StoreConfig(true, false);
+    return EE_StoreConfig(true, false, NULL, 0u);
 }
 
 HAL_StatusTypeDef EE_ResetUserMemory(void)
 {
-    return EE_StoreConfig(true, true);
+    return EE_StoreConfig(true, true, NULL, 0u);
 }
 
 HAL_StatusTypeDef EE_ReadIdentity(uint8_t *stored_brand, uint8_t *require_code)
@@ -517,7 +605,27 @@ HAL_StatusTypeDef EE_SaveConfig(void)
     if (dmx_port_mode > DMX_PORT_SACN_NODE || !Brand_IsIdentityValid(brand, menu_code_required) || use_dhcp > 1 || dmx_address < 1 || dmx_address > 512 || dmx_mode > 3 ||
         artnet_universe > 32767 || sacn_universe < 1 || sacn_universe > 63999 ||
         sacn_transport > 1 || sacn_min_prio > 200 || off_timeout_s > 30 || proto_priority > 5) return HAL_ERROR;
-    return EE_StoreConfig(false, false);
+    return EE_StoreConfig(false, false, NULL, 0u);
+}
+
+/* Main: persiste e verifica il candidato prima della pubblicazione tramite CFG. */
+HAL_StatusTypeDef EE_SaveConfigCandidate(const uint32_t *candidate, uint32_t mask)
+{
+    candidate_stage = "validate";
+    candidate_address = 0u;
+    candidate_readback = -1;
+    if (!candidate || !mask || (mask >> CFG_PARAMETER_COUNT)) return HAL_ERROR;
+    for (unsigned i = 0; i < CFG_PARAMETER_COUNT; ++i)
+        if ((mask & (1u << i)) && !CFG_ValidateValue((cfg_parameter_t)i, candidate[i]))
+            return HAL_ERROR;
+    candidate_stage = "snapshot-read";
+    return EE_StoreConfig(false, false, candidate, mask);
+}
+
+void EE_FormatCandidateDiagnostics(char *out, size_t capacity)
+{
+    snprintf(out, capacity, "stage=%s addr=%02X verify=%d meta=%02X",
+             candidate_stage, candidate_address, candidate_readback, ee_last_meta_state);
 }
 
 void EE_BusScan(void)
@@ -581,10 +689,11 @@ void EE_DumpTail(void)
 }
 
 /* Metadati NFC indipendenti dalla versione/mappa legacy. Nessuna scrittura su lettura. */
-int EE_NfcRead(ee_nfc_meta_t *meta)
+static int EE_NfcReadStatus(ee_nfc_meta_t *meta, HAL_StatusTypeDef *status)
 {
     uint8_t b[16];
-    if (!meta || EE_Read(0x28, b, sizeof b) != HAL_OK) return -1;
+    *status = meta ? EE_Read(0x28, b, sizeof b) : HAL_ERROR;
+    if (*status != HAL_OK) return -1;
     if (b[0] != 'N' || b[1] != 'F') return 0;
     if (b[2] != 1 || (b[3] != EE_NFC_COMMITTED && b[3] != EE_NFC_REQUEST && b[3] != EE_NFC_LOCAL && b[3] != EE_NFC_INIT_PREPARE && b[3] != EE_NFC_INIT_TAG)) return -1;
     meta->state = b[3];
@@ -592,6 +701,12 @@ int EE_NfcRead(ee_nfc_meta_t *meta)
     meta->request = EE_U32(b + 8);
     meta->crc = EE_U32(b + 12);
     return meta->revision ? 1 : -1;
+}
+
+int EE_NfcRead(ee_nfc_meta_t *meta)
+{
+    HAL_StatusTypeDef status;
+    return EE_NfcReadStatus(meta, &status);
 }
 
 /* Invalida prima, scrive corpo/readback, sigilla per ultimo. Un taglio ambiguo
@@ -605,10 +720,16 @@ HAL_StatusTypeDef EE_NfcStore(const ee_nfc_meta_t *meta)
     EE_Put32(b + 4, meta->revision);
     EE_Put32(b + 8, meta->request);
     EE_Put32(b + 12, meta->crc);
-    if (EE_WriteU8(0x2B, 0) != HAL_OK || EE_Write(0x28, b, sizeof b) != HAL_OK ||
-        EE_WriteU8(0x2B, meta->state) != HAL_OK) return HAL_ERROR;
+    HAL_StatusTypeDef status = EE_WriteU8(0x2B, 0);
+    if (status != HAL_OK) return status;
+    status = EE_Write(0x28, b, sizeof b);
+    if (status != HAL_OK) return status;
+    status = EE_WriteU8(0x2B, meta->state);
+    if (status != HAL_OK) return status;
     ee_nfc_meta_t verify;
-    if (EE_NfcRead(&verify) != 1 || verify.state != meta->state || verify.revision != meta->revision ||
+    int valid = EE_NfcReadStatus(&verify, &status);
+    if (status != HAL_OK) return status;
+    if (valid != 1 || verify.state != meta->state || verify.revision != meta->revision ||
         verify.request != meta->request || verify.crc != meta->crc) return HAL_ERROR;
     if (meta->state == EE_NFC_COMMITTED) nfc_local_live = false;
     return HAL_OK;
@@ -627,11 +748,10 @@ bool EE_NfcLocalLive(void)
 /* Legge soltanto una configurazione già commessa: mai migrazione o pubblicazione RAM. */
 HAL_StatusTypeDef EE_ReadConfigSnapshot(uint8_t b[40])
 {
-    uint8_t stored_brand, code;
-    if (!b || EE_Read(0, b, 40) != HAL_OK || !EE_LegacyValid(b) || b[2] != EE_CFG_VERSION ||
-        (b[EE_OFFS_DMX_PORT_MODE] & 0xFCu) != EE_DMX_PORT_TAG || (b[EE_OFFS_DMX_PORT_MODE] & 3u) > 2 ||
-        EE_ReadIdentity(&stored_brand, &code) != HAL_OK) return HAL_ERROR;
-    return HAL_OK;
+    if (!b) return HAL_ERROR;
+    HAL_StatusTypeDef status = EE_Read(0, b, 40);
+    if (status != HAL_OK) return status;
+    return EE_CommittedConfigValid(b) ? HAL_OK : HAL_ERROR;
 }
 
 uint32_t EE_NfcLocalAt(void)

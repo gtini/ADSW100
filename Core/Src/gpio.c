@@ -146,5 +146,24 @@ void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 2 */
+/* Rev. 1.1: PE8 non configurato da CubeMX, PE5/6/7 sono già ingressi. */
+void GPIO_DigitalInputsInit(void)
+{
+  GPIO_InitTypeDef input = {0};
+  input.Pin = GPIO_PIN_8;
+  input.Mode = GPIO_MODE_INPUT;
+  input.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOE, &input);
+}
+
+uint8_t GPIO_DigitalInputsActiveMask(void)
+{
+  /* Uno snapshot di GPIOE. Gli optoisolatori TLP291 portano il pin a LOW
+     quando attivi; i pull-up a 3.3 V sono esterni. PE7 è IN 04. */
+  uint32_t active = ~GPIOE->IDR;
+  return (uint8_t)(((active & (GPIO_PIN_5 | GPIO_PIN_6)) >> 5u) |
+                   ((active & GPIO_PIN_8) >> 6u) |
+                   ((active & GPIO_PIN_7) >> 4u));
+}
 
 /* USER CODE END 2 */

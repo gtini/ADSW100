@@ -167,6 +167,25 @@ void LAN9303_Port0QuickCheck(void)
 
 // ------------------------
 //  Low-level SMI helpers
+/* Accesso MDIO unico per il driver. Una transazione Clause 22 dura decine di
+   microsecondi; il limite di 2 ms evita il timeout HAL di 1 s nel main.
+   Mantiene divisore e registri di accesso del riferimento cooperativo RSH7. */
+static HAL_StatusTypeDef LAN9303_Mdio(uint8_t phy, uint8_t reg, bool write, uint32_t *value)
+{
+    ETH_TypeDef *eth = heth.Instance;
+    if (eth->MACMDIOAR & ETH_MACMDIOAR_MB) return HAL_BUSY;
+    uint32_t command = eth->MACMDIOAR & ETH_MACMDIOAR_CR;
+    command |= ((uint32_t)phy << 21u) | ((uint32_t)reg << 16u);
+    command |= write ? ETH_MACMDIOAR_MOC_WR : ETH_MACMDIOAR_MOC_RD;
+    if (write) eth->MACMDIODR = *value;
+    eth->MACMDIOAR = command | ETH_MACMDIOAR_MB;
+    uint32_t start = HAL_GetTick();
+    while (eth->MACMDIOAR & ETH_MACMDIOAR_MB)
+        if (HAL_GetTick() - start >= 2u) return HAL_TIMEOUT;
+    if (!write) *value = eth->MACMDIODR & 0xFFFFu;
+    return HAL_OK;
+}
+
 // ------------------------
 // Map 10-bit CSR offset into MDIO (virtual) PHY address and register index per AN2433.
 // Upper-half MDIO space is used (bit9=1). bit0 selects HI(1)/LO(0) word.
@@ -181,7 +200,7 @@ static HAL_StatusTypeDef LAN9303_SMI_Read16(uint16_t csr_off_10bit, uint8_t hi, 
     uint16_t reg_idx  = (uint16_t)(tmp & 0x1FUL);         // bits 4..0
 
     uint32_t val32 = 0;
-    HAL_StatusTypeDef st = HAL_ETH_ReadPHYRegister(&heth, phy_addr, reg_idx, &val32);
+    HAL_StatusTypeDef st = LAN9303_Mdio(phy_addr, reg_idx, false, &val32);
     if (st == HAL_OK && out) *out = (uint16_t)(val32 & 0xFFFF);
     return st;
 }
@@ -196,7 +215,8 @@ static HAL_StatusTypeDef LAN9303_SMI_Write16(uint16_t csr_off_10bit, uint8_t hi,
     uint16_t phy_addr = (uint16_t)((tmp & 0x3E0UL) >> 5);
     uint16_t reg_idx  = (uint16_t)(tmp & 0x1FUL);
 
-    return HAL_ETH_WritePHYRegister(&heth, phy_addr, reg_idx, val);
+    uint32_t data = val;
+    return LAN9303_Mdio(phy_addr, reg_idx, true, &data);
 }
 
 // Read/Write 32-bit System CSR via SMI mapping
@@ -289,25 +309,15 @@ HAL_StatusTypeDef LAN9303_WriteIndirect(uint32_t switch_csr_offset, uint32_t dat
 HAL_StatusTypeDef LAN9303_ReadPHYRegister(uint8_t phy_addr, uint8_t reg, uint16_t *value)
 {
     uint32_t temp = 0;
-    HAL_StatusTypeDef st = HAL_ERROR;
-    for (uint32_t i = 0; i < 3; ++i) {
-        st = HAL_ETH_ReadPHYRegister(&heth, phy_addr, reg, &temp);
-        if (st == HAL_OK) break;
-        if (st != HAL_BUSY) break;
-    }
-    if (st == HAL_OK && value) *value = (uint16_t)(temp & 0xFFFFu);
+    HAL_StatusTypeDef st = LAN9303_Mdio(phy_addr, reg, false, &temp);
+    if (st == HAL_OK && value) *value = (uint16_t)temp;
     return st;
 }
 
 HAL_StatusTypeDef LAN9303_WritePHYRegister(uint8_t phy_addr, uint8_t reg, uint16_t value)
 {
-    HAL_StatusTypeDef st = HAL_ERROR;
-    for (uint32_t i = 0; i < 3; ++i) {
-        st = HAL_ETH_WritePHYRegister(&heth, phy_addr, reg, (uint32_t)value);
-        if (st == HAL_OK) break;
-        if (st != HAL_BUSY) break;
-    }
-    return st;
+    uint32_t temp = value;
+    return LAN9303_Mdio(phy_addr, reg, true, &temp);
 }
 
 // ------------------------
@@ -319,8 +329,8 @@ static void LAN9303_ScanMDIO(void)
     USB_Printf("== Scansione MDIO (0..31) ==\n");
     for (uint8_t addr = 0; addr < 32; addr++)
     {
-        if (HAL_ETH_ReadPHYRegister(&heth, addr, 0x02, &val2) == HAL_OK &&
-            HAL_ETH_ReadPHYRegister(&heth, addr, 0x03, &val3) == HAL_OK)
+        if (LAN9303_Mdio(addr, 0x02, false, &val2) == HAL_OK &&
+            LAN9303_Mdio(addr, 0x03, false, &val3) == HAL_OK)
         {
             uint16_t id_hi = (uint16_t)(val2 & 0xFFFF);
             uint16_t id_lo = (uint16_t)(val3 & 0xFFFF);
@@ -543,6 +553,82 @@ int32_t LAN9303_GetLinkState(void)
     }
 
     return linkstate;
+}
+
+static LAN9303_PortDiagnostics diag_cache[2];
+static uint32_t diag_at;
+
+/* Un gruppo MDIO per chiamata in main. La transazione indiretta deve terminare
+   prima di cedere il bus: altri lettori usano lo stesso gateway CSR. */
+void LAN9303_DiagnosticsService(void)
+{
+    static const uint16_t packet_ok[2][2] =
+    {
+        {0x0818u, 0x0853u}, {0x0C18u, 0x0C53u}
+    };
+    static const uint8_t phys[] = {LAN9303_PHY1_ADDR, LAN9303_PHY2_ADDR};
+    static LAN9303_PortDiagnostics pending[2];
+    static uint32_t counts[2];
+    static unsigned step;
+    uint32_t now = HAL_GetTick();
+
+    if (step == 0u)
+    {
+        if (now - diag_at < 1000u) return;
+        memset(pending, 0, sizeof pending);
+        uint32_t btest;
+        if (LAN9303_SMI_Read32(LAN9303_BYTE_TEST, &btest) != HAL_OK || btest != 0x87654321u)
+        {
+            memcpy(diag_cache, pending, sizeof diag_cache);
+            diag_at = now;
+            return;
+        }
+        ++step;
+        return;
+    }
+
+    unsigned port = (step - 1u) / 3u;
+    unsigned operation = (step - 1u) % 3u;
+    LAN9303_PortDiagnostics *sample = &pending[port];
+    if (operation == 0u)
+    {
+        uint16_t bmsr;
+        if (LAN9303_ReadPHYRegister(phys[port], 1u, &bmsr) == HAL_OK &&
+            LAN9303_ReadPHYRegister(phys[port], 1u, &bmsr) == HAL_OK &&
+            bmsr != 0u && bmsr != UINT16_MAX)
+        {
+            sample->link_valid = 1u;
+            sample->link_up = (bmsr & 4u) != 0u;
+            sample->activity_valid = 1u;
+        }
+    }
+    else if (sample->link_valid)
+    {
+        uint32_t packets;
+        if (LAN9303_ReadIndirect(packet_ok[port][operation - 1u], &packets) != HAL_OK ||
+            packets == UINT32_MAX)
+        {
+            sample->activity_valid = 0u;
+        }
+        else if (sample->link_up)
+        {
+            counts[port] += packets;
+        }
+        sample->activity_count = counts[port];
+    }
+
+    if (++step == 7u)
+    {
+        memcpy(diag_cache, pending, sizeof diag_cache);
+        diag_at = now;
+        step = 0u;
+    }
+}
+
+void LAN9303_ReadPortDiagnostics(LAN9303_PortDiagnostics out[2])
+{
+    if (HAL_GetTick() - diag_at <= 3000u) memcpy(out, diag_cache, sizeof diag_cache);
+    else memset(out, 0, sizeof diag_cache);
 }
 
 // ------------------------

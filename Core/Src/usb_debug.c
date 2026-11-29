@@ -5,6 +5,7 @@
  *      Author: gianlucatini
  */
 #include "usb_debug.h"
+#include "web_server.h"
 #include "usb_device.h"
 #include "usbd_cdc_if.h"
 #include "usbd_cdc_if.h"
@@ -116,6 +117,7 @@ static bool USB_ServiceParseValue(const char *text, uint8_t *out)
 static bool USB_ServiceBootQuery(const char *line)
 {
     if (strcmp(line, "boot?") == 0) Startup_FormatDiagnostics(s_service_response, sizeof s_service_response);
+    else if (strcmp(line, "web?") == 0) WebServer_FormatDiagnostics(s_service_response, sizeof s_service_response);
     else if (strcmp(line, "ee?") == 0) EE_FormatDiagnostics(s_service_response, sizeof s_service_response);
     else if (strcmp(line, "i2c?") == 0) NFC_FormatLiveDiagnostics(s_service_response, sizeof s_service_response);
     else return false;

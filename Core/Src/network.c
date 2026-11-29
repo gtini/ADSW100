@@ -13,6 +13,8 @@
 #endif
 
 
+#include "web_server.h"
+
 #define NETLED_BLINK_TOGGLE_MS   100   // toggle ogni 100 ms
 #define NETLED_ACTIVITY_MS       250   // finestra di lampeggio dopo evento
 
@@ -702,6 +704,11 @@ void NETLED_OnLinkChange(bool up)
 }
 
 /* Segnala attività RX/TX valida */
+const char *NET_LED_State(void)
+{
+    return !netled_link_up ? "off" : netled_activity ? "blink" : "on";
+}
+
 static inline void NETLED_OnEthActivity(void)
 {
     if (netled_link_up) netled_activity = NETLED_ACTIVITY_MS;
@@ -831,6 +838,7 @@ void NetworkTask(void)
     }
     // 1) LED (blink su activity + stato link)
     NETLED_Task_1ms();
+    if (WebServer_HoldNetworkApply()) return;
 
     // 2) Desired config (globali già esistenti)
     const uint8_t  d_use_dhcp   = (use_dhcp ? 1u : 0u);

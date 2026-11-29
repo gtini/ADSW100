@@ -25,5 +25,12 @@ bool RDM_PacketValid(const uint8_t *data, uint16_t length);
 /* Main, query CDC di sola lettura; nessun accesso I2C o modifica configurazione. */
 void RDM_FormatDiagnostics(char *out, size_t capacity);
 bool RDM_Enabled(void);
+typedef struct
+{
+    uint8_t uid[6];
+    uint32_t valid, late, malformed, busy;
+    bool enabled;
+} rdm_diagnostics_t;
+void RDM_GetDiagnostics(rdm_diagnostics_t *out);
 bool RDM_SavePending(void);
 #endif

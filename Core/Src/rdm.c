@@ -175,6 +175,16 @@ void RDM_FormatDiagnostics(char *out, size_t capacity)
              (unsigned long)dub_queued, (unsigned long)bad_packets, (unsigned long)busy_requests);
 }
 
+void RDM_GetDiagnostics(rdm_diagnostics_t *out)
+{
+    memcpy(out->uid, uid, sizeof uid);
+    out->valid = valid_requests;
+    out->late = late_requests;
+    out->malformed = bad_packets;
+    out->busy = busy_requests;
+    out->enabled = enabled;
+}
+
 bool RDM_Enabled(void)
 {
     return enabled;

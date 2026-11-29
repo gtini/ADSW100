@@ -130,6 +130,23 @@
 #undef  MEMP_NUM_SYS_TIMEOUT
 #define MEMP_NUM_SYS_TIMEOUT 8   /* o 10 se hai anche SNTP/mDNS/HTTPD attivi */
 
+/* HTTPD NO_SYS: pool limitato, asset ROM e payload API con copy su TCP. */
+#define LWIP_HTTPD_SUPPORT_POST 1
+#define LWIP_HTTPD_CUSTOM_FILES 1
+#define LWIP_HTTPD_CGI 1
+#define LWIP_HTTPD_DYNAMIC_HEADERS 1
+#define LWIP_HTTPD_SUPPORT_EXTSTATUS 1
+#define LWIP_HTTPD_SUPPORT_V09 0
+#define LWIP_HTTPD_FILE_EXTENSION 1
+#define HTTPD_USE_MEM_POOL 1
+#define MEMP_NUM_PARALLEL_HTTPD_CONNS 4
+#define HTTPD_POLL_INTERVAL 2
+#define LWIP_HTTPD_REQ_BUFSIZE 1536
+#define LWIP_HTTPD_MAX_REQ_LENGTH 1536
+#define HTTPD_FSDATA_FILE "fsdata.inc"
+/* D2 non cacheable, heap preesistente 0x30006000 dopo il pool Ethernet. */
+#define MEM_SIZE (16 * 1024)
+
 /* USER CODE END 1 */
 
 #ifdef __cplusplus

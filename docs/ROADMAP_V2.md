@@ -333,14 +333,16 @@ Verifica: round-trip di ogni campo su tutti i canali, permessi e persistenza; di
 
 ## Fase 7 — web server e grafica
 
-- [ ] Riutilizzare HTTP raw/asset e impostazione RSH7, senza framework nuovo.
-- [ ] Home con brand/modello dinamico, rete, sorgente, diagnostica e stato 12 relè.
-- [ ] SVG modulo DIN 12 uscite, connettori e indicatori da specifiche/foto/disegni verificati, riusando elementi RSH7.
-- [ ] Configuration: Address, Mode IN/ArtNet Node/sACN Node, Universe sul protocollo scelto con range e campi condivisi CFG_GetValue/CFG_SetValue; rete completa DNS inclusi, Art-Net, sACN, Auto/priorità, display e OFF Time.
-- [ ] Validazione comune, gestione errori e applicazione configurazione senza divergenze dal pannello.
-- [ ] Quantificare flash asset, heap/pbuf e latenza servizio relè con HTTP concorrente.
+- [x] [Frontend autonomo](../WebUI/README.md) con impostazione RSH7 e cinque viste. Home con brand/modello, rete, sorgente e stato logico dei 12 relè. Monitor con viste 12/512 slot e diagnostica.
+- [x] Widget HTML/CSS per LED pannello, ingressi, relè e porte Ethernet, come richiesto in questa fase.
+- [x] Form demo per indirizzo e ruolo DMX, modalità sorgente, universi, Auto/priorità, sACN, display/OFF Time e rete DHCP/statica con DNS.
+- [x] Fase grafica collaudata con demo. Frontend definitivo senza demo, temi Dark/Light e adapter same-origin verificati con fixture HTTP e API assenti. [Contratto HTTP](../WebUI/API.md) aggiornato.
+- [x] Getter GPIO per quattro ingressi attivi bassi e getter LAN9303 per link e contatori RX/TX per porta, con test host e build ARM Release.
+- [x] HTTPD lwIP 2.2.1 e filesystem ROM. Cinque endpoint operativi con viste reali e POST differito via CFG e salvataggio comune con read-back. Test HTTP su stack lwIP host e build ARM Debug/Release.
+- [x] Correzione Web per patch limitate ai campi richiesti, diagnostica CDC `web?` e CONN legato al comando RELAY_EN.
+- [ ] Verificare telemetria sul dispositivo, inclusi LED, link e activity di ciascuna Ethernet, polarità e mapping dei quattro ingressi e stato logico dei relè. Quantificare flash asset, heap/pbuf e latenza servizio relè con HTTP concorrente.
 
-Verifica: pagine/render SVG e configurazione reale su dispositivo, limiti stringhe/richieste e memoria. Rischio: geometria/connettori non ancora specificati abbastanza per dichiarare grafica fedele.
+Resta il [collaudo su dispositivo](../WebUI/README.md#collaudo-su-banco), inclusi riconnessione dopo cambio IP, budget real-time e misure della memoria durante download e salvataggi concorrenti.
 
 ## Fase 8 — bootloader e firmware update
 

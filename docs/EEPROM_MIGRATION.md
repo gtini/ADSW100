@@ -1,5 +1,10 @@
 # EEPROM: compatibilità e migrazione Videlio
 
+## Salvataggio da Web UI
+
+L’endpoint POST accoda un candidato per il main. Le API CFG condivise validano campi e limiti, poi `EE_SaveConfigCandidate` legge e valida la struttura esistente, usa il formato e le protezioni già in uso e verifica il read-back. Solo i campi esplicitamente inclusi nella patch sono validati e codificati. Il resto dello snapshot è preservato byte per byte, inclusi indirizzi legacy non ammessi dai nuovi SET e identità già programmate per il prossimo riavvio. Solo dopo esito positivo i campi modificati diventano attivi tramite CFG. Pannello, salvataggi RDM e riserva NFC/I²C hanno priorità. Nessuna scrittura di default, provisioning o modifica della mappa. Un errore lascia la RAM precedente. Le scritture in place non rendono atomica la EEPROM su errore a metà scrittura o perdita di alimentazione.
+
+
 ## Ripresa Init con frammento noto
 
 Il recupero del frammento NTAG verificato sul banco riusa E8 già salvato

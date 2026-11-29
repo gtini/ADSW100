@@ -38,11 +38,15 @@ void     InitRelay(void);
 void     RelayTask(void);
 /* ISR TIM6, servizio non bloccante delle bobine. */
 void Relay_PulseService1ms(void);
+/* Main: comando retrigger recente; nessun feedback dal relè o dal monostabile. */
+bool Relay_EnableCommandActive(void);
 
 // API per modalità manuale / lettura stato ===
 void     Relay_ManualEnter(void);         // abilita override manuale dagli stati attuali
 void     Relay_ManualExit(void);          // disabilita override manuale
 void     Relay_ManualToggle(uint8_t idx); // idx = 0..N_RLY-1, toggle ON/OFF
+/* Main: vista in sola lettura valida fino al prossimo task ricezione, 0..512 byte. */
+uint16_t Relay_GetSource(uint8_t proto, const uint8_t **data);
 uint16_t Relay_GetOnMask(void);           // bit i = 1 se relè i è ON
 
 #ifdef __cplusplus

@@ -32,6 +32,7 @@
 /* USER CODE BEGIN Includes */
 #include "defs.h"
 #include "h_files.h"
+#include "web_server.h"
 #include "lwip/ip4_addr.h"
 #include "stm32h7xx_hal_eth.h"
 
@@ -371,6 +372,16 @@ void LCD_Backlight_Service(void)
     }
 }
 
+static bool relay_enable_started;
+static uint32_t relay_enable_last_toggle;
+
+bool Relay_EnableCommandActive(void)
+{
+    /* Main: attività recente del comando 1 ms, tollerando un tick di ritardo.
+       Non è una lettura di RELAY_EN a valle del monostabile. */
+    return relay_enable_started && HAL_GetTick() - relay_enable_last_toggle <= 2u;
+}
+
 void task_1ms(void)
 {
 	static uint16_t counter_10ms = 0, link_tick_100ms = 0, counter_3s = 0, counter_1s;
@@ -378,6 +389,8 @@ void task_1ms(void)
 
 
 	HAL_GPIO_TogglePin(RL_ENABLE_GPIO_Port, RL_ENABLE_Pin);  // Toggle pin watchdog 74LVC1G123
+    relay_enable_last_toggle = HAL_GetTick();
+    relay_enable_started = true;
 
 	RelayTask();
 	EncoderTask();
@@ -686,6 +699,7 @@ int main(void)
   MX_LWIP_Init();
   MX_RTC_Init();
   /* USER CODE BEGIN 2 */
+  GPIO_DigitalInputsInit();
   NFC_RecordBoot(1, RCC->RSR);
 
   HAL_TIM_Base_Start_IT(&htim6); // abilita interrupt timer 6 (1mS)
@@ -759,6 +773,7 @@ int main(void)
 
   // Post-LwIP (callback, DNS, ecc.)
   Network_InitAfterLwip();
+  WebServer_Init();
   RDM_Init();
   NFC_Init();
   NFC_RecordBoot(4, 0);
@@ -792,6 +807,7 @@ int main(void)
 
 	  MX_LWIP_Process();   // gestisce TCP/IP, DHCP, ecc.
 	  NET_PollApply();     // esegue apply sACN "in contesto lwIP"
+      WebServer_Service();
 
     /* USER CODE END WHILE */
 

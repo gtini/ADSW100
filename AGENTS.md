@@ -2,10 +2,11 @@
 
 ## Ambito e autorizzazione
 
-- Ambito firmware precedentemente autorizzato: RDM responder, porta DMX IN / ArtNet Node / sACN Node, menu DMX e configurazione condivisa. Branding e migrazione precedenti validati dall’utente nel commit `1e71467`; baseline 480 MHz in `0b5fa6c`. Conservare parser/arbitraggio e temporizzazione relè. Web, bootloader, controller RDM e nuove funzioni NFC restano esclusi.
-- Fase autorizzata: completamento SDCP2 nel solo ADSW100. Usare il driver cooperativo H7 e il contratto URC01/DRV_STG4 con revisione manuale e catalogo JSON in ST2FW v3. Conservare metadati 0x28..0x37, Init esplicito, priorità del pannello e dei salvataggi RDM. Il bootloader applicativo e le modifiche ai repository di riferimento restano fuori ambito.
+- Ambito firmware precedentemente autorizzato: RDM responder, porta DMX IN / ArtNet Node / sACN Node, menu DMX e configurazione condivisa. Branding e migrazione precedenti validati dall’utente nel commit `1e71467`; baseline 480 MHz in `0b5fa6c`. Conservare parser/arbitraggio e temporizzazione relè. Bootloader, controller RDM e nuove funzioni NFC restano esclusi dalla fase web.
+- Fase corrente autorizzata: integrazione Web UI e server HTTP embedded ADSW100, filesystem ROM e API operative tramite CFG e salvataggio comune. Consultare RSH7 in sola lettura. Limitare le modifiche ai dati diagnostici e alla pubblicazione coerente della configurazione. Bootloader, layout Flash, schema EEPROM, provisioning HTTP e modifiche ai protocolli real-time restano esclusi.
+- Fase firmware precedente: completamento SDCP2 nel solo ADSW100. Usare il driver cooperativo H7 e il contratto URC01/DRV_STG4 con revisione manuale e catalogo JSON in ST2FW v3. Conservare metadati 0x28..0x37, Init esplicito, priorità del pannello e dei salvataggi RDM. Il bootloader applicativo e le modifiche ai repository di riferimento restano fuori ambito.
 
-- Non effettuare commit automaticamente e non modificare i firmware di riferimento.
+- Non effettuare commit o push automaticamente e non modificare i firmware di riferimento.
 - Conservare i commit congelati `1e71467`, `0b5fa6c` e `7cbf16e` (Initial commit v1.4.0): niente riscrittura della storia, cancellazione o sostituzione. Non creare il tag v2.0.0 prima della validazione finale.
 - Eseguire commit incrementali, circoscritti e verificabili quando autorizzati; non includere modifiche estranee dell'utente. Documentare validazione e limiti di ogni incremento.
 

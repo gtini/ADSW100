@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en" data-bs-theme="dark">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="ADSW100 device dashboard and DMX monitor">
+    <title>ADSW100 Web UI</title>
+    <link rel="stylesheet" href="vendor/bootstrap.min.css">
+    <link rel="stylesheet" href="style.css">
+    <script defer src="http.js"></script>
+    <script defer src="app.js"></script>
+</head>
+<body>
+<a class="visually-hidden-focusable skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+    <div class="shell header-inner">
+        <div class="identity">
+            <span class="device-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+            <div><strong id="header-model">ADSW100</strong><span id="header-brand"></span></div>
+        </div>
+        <nav class="nav header-nav" aria-label="Main navigation">
+            <a class="nav-link active" href="#home" aria-current="page">Home</a>
+            <a class="nav-link" href="#monitor">Monitor</a>
+            <a class="nav-link" href="#configuration">Configuration</a>
+            <a class="nav-link" href="#network">Network</a>
+            <a class="nav-link" href="#service">Service</a>
+        </nav>
+        <button type="button" id="theme" class="btn btn-sm theme-button" aria-pressed="false">
+            <span class="theme-icon" aria-hidden="true"></span><span id="theme-label">Dark</span>
+        </button>
+    </div>
+</header>
+
+<main class="shell main-shell" id="main" tabindex="-1">
+    <section id="page-home" data-page="home" aria-labelledby="home-title">
+        <div class="page-heading">
+            <div><h1 id="home-title" tabindex="-1">Home</h1><p>Device overview</p></div>
+            <span class="state-label" data-bind="connection"></span>
+        </div>
+        <article class="panel summary-panel">
+            <h2>Device &amp; signal</h2>
+            <dl class="summary">
+                <div><dt>Brand / model</dt><dd data-bind="identity"></dd></div>
+                <div><dt>Firmware</dt><dd data-bind="firmware" class="mono"></dd></div>
+                <div><dt>IP address</dt><dd data-bind="ip" class="mono"></dd></div>
+                <div><dt>DMX port role</dt><dd data-bind="port"></dd></div>
+                <div><dt>Active source</dt><dd data-bind="active"></dd></div>
+                <div><dt>DMX address</dt><dd data-bind="address" class="mono"></dd></div>
+            </dl>
+        </article>
+        <div class="dashboard-grid">
+            <div class="panel-stack">
+                <article class="panel">
+                    <div class="panel-heading"><div><h2>Relay outputs</h2><p>Logical state commanded by the device</p></div><span class="metric-label" data-bind="relay-count"></span></div>
+                    <div data-widget="relays" class="relay-grid"></div>
+                </article>
+                <article class="panel">
+                    <div class="panel-heading"><div><h2>Digital inputs</h2><p>Current input states</p></div></div>
+                    <div data-widget="inputs" class="input-grid"></div>
+                </article>
+            </div>
+            <div class="panel-stack">
+                <article class="panel">
+                    <div class="panel-heading"><h2>Panel indicators</h2></div>
+                    <div data-widget="panel" class="panel-leds"></div>
+                </article>
+                <article class="panel">
+                    <div class="panel-heading"><h2>Ethernet</h2><span class="metric-label">LAN9303</span></div>
+                    <div data-widget="ethernet" class="ethernet-grid"></div>
+                </article>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-monitor" data-page="monitor" aria-labelledby="monitor-title" hidden>
+        <div class="page-heading"><div><h1 id="monitor-title" tabindex="-1">Monitor</h1><p>DMX levels and signal diagnostics</p></div><span class="state-label" data-bind="connection"></span></div>
+        <div class="dashboard-grid">
+            <div class="panel-stack">
+                <article class="panel">
+                    <div class="panel-heading"><h2>DMX channels</h2><span id="frame-state" class="state-label"></span></div>
+                    <div class="monitor-controls">
+                        <div><label class="form-label" for="monitor-source">Source</label><select id="monitor-source" class="form-select form-select-sm"><option value="active">Active source</option><option value="dmx">DMX</option><option value="artnet">Art-Net</option><option value="sacn">sACN</option></select></div>
+                        <div><label class="form-label" for="monitor-scope">Channels</label><select id="monitor-scope" class="form-select form-select-sm"><option value="relays">Relay channels</option><option value="all">512 slots</option></select></div>
+                        <div><label class="form-label" for="monitor-display">Display</label><select id="monitor-display" class="form-select form-select-sm"><option value="graphic">Levels</option><option value="numeric">Numeric</option></select></div>
+                        <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="monitor-live" checked><label class="form-check-label" for="monitor-live">Live update</label></div>
+                    </div>
+                    <div id="channels" class="monitor-channels-grid"></div>
+                </article>
+                <article class="panel"><div class="panel-heading"><h2>Relay outputs</h2><span class="metric-label" data-bind="relay-count"></span></div><div data-widget="relays" class="relay-grid"></div></article>
+                <article class="panel"><div class="panel-heading"><h2>Digital inputs</h2></div><div data-widget="inputs" class="input-grid"></div></article>
+            </div>
+            <div class="panel-stack">
+                <article class="panel"><div class="panel-heading"><h2>Sources</h2></div><div data-widget="sources" class="signal-list"></div></article>
+                <article class="panel">
+                    <div class="panel-heading"><h2>RDM responder</h2></div>
+                    <dl class="key-values">
+                        <div><dt>Availability</dt><dd data-bind="rdm"></dd></div>
+                        <div><dt>UID</dt><dd data-bind="uid" class="mono"></dd></div>
+                        <div><dt>Valid requests</dt><dd data-bind="rdm-requests" class="mono"></dd></div>
+                        <div><dt>Late / malformed / busy</dt><dd data-bind="rdm-errors" class="mono"></dd></div>
+                    </dl>
+                </article>
+                <article class="panel"><div class="panel-heading"><h2>Panel indicators</h2></div><div data-widget="panel" class="panel-leds"></div></article>
+                <article class="panel"><div class="panel-heading"><h2>Ethernet</h2></div><div data-widget="ethernet" class="ethernet-grid"></div></article>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-configuration" data-page="configuration" aria-labelledby="configuration-title" hidden>
+        <div class="page-heading"><div><h1 id="configuration-title" tabindex="-1">Configuration</h1><p>DMX, source selection and relay settings</p></div></div>
+        <form id="configuration-form" novalidate>
+            <div class="form-grid">
+                <fieldset class="panel">
+                    <legend>DMX &amp; source selection</legend>
+                    <div class="fields">
+                        <div><label for="dmx-address" class="form-label">DMX address</label><input id="dmx-address" name="dmxAddress" class="form-control" type="number" min="1" max="512" required aria-describedby="address-note"><div id="address-note" class="form-text">Relays beyond slot 512 have no assigned channel.</div></div>
+                        <div><label for="port-mode" class="form-label">DMX port role</label><select id="port-mode" name="portMode" class="form-select"><option value="in">IN</option><option value="artnet">Art-Net Node</option><option value="sacn">sACN Node</option></select></div>
+                        <div><label for="source-mode" class="form-label">Source mode</label><select id="source-mode" name="sourceMode" class="form-select" aria-describedby="source-note"><option value="dmx">DMX</option><option value="artnet">Art-Net</option><option value="sacn">sACN</option><option value="auto">Auto</option></select><div id="source-note" class="form-text"></div></div>
+                        <div id="priority-field"><label for="auto-priority" class="form-label">Auto priority</label><select id="auto-priority" name="autoPriority" class="form-select"><option value="0">DMX → Art-Net → sACN</option><option value="1">DMX → sACN → Art-Net</option><option value="2">sACN → DMX → Art-Net</option><option value="3">sACN → Art-Net → DMX</option><option value="4">Art-Net → DMX → sACN</option><option value="5">Art-Net → sACN → DMX</option></select></div>
+                    </div>
+                </fieldset>
+                <fieldset class="panel">
+                    <legend>Network protocols</legend>
+                    <div class="fields" id="protocol-fields">
+                        <div id="artnet-field"><label for="artnet-universe" class="form-label">Art-Net universe</label><input id="artnet-universe" name="artnetUniverse" class="form-control" type="number" min="0" max="32767" required></div>
+                        <div id="sacn-universe-field"><label for="sacn-universe" class="form-label">sACN universe</label><input id="sacn-universe" name="sacnUniverse" class="form-control" type="number" min="1" max="63999" required></div>
+                        <div id="sacn-transport-field"><label for="sacn-transport" class="form-label">sACN transport</label><select id="sacn-transport" name="sacnTransport" class="form-select"><option value="multicast">Multicast</option><option value="unicast">Unicast</option></select></div>
+                        <div id="sacn-priority-field"><label for="sacn-priority" class="form-label">sACN minimum priority</label><input id="sacn-priority" name="sacnMinPriority" class="form-control" type="number" min="0" max="200" required></div>
+                    </div>
+                    <p id="protocol-note" class="form-text mb-0" hidden>Network protocols are inactive for the selected source.</p>
+                </fieldset>
+                <fieldset class="panel">
+                    <legend>Display &amp; relays</legend>
+                    <div class="fields">
+                        <div><label for="backlight" class="form-label">Display backlight</label><select id="backlight" name="displayAutoOff" class="form-select"><option value="true">Auto OFF</option><option value="false">Always on</option></select></div>
+                        <div><label for="off-time" class="form-label">Relay OFF time (s)</label><input id="off-time" name="relayOffTime" class="form-control" type="number" min="0" max="30" required><div class="form-text">Delay before releasing a relay in automatic operation.</div></div>
+                    </div>
+                </fieldset>
+            </div>
+            <div class="form-actions"><p class="form-status" role="status"></p><button class="btn btn-outline-secondary" type="reset" disabled>Discard changes</button><button class="btn btn-accent" type="submit" disabled>Save</button></div>
+        </form>
+    </section>
+
+    <section id="page-network" data-page="network" aria-labelledby="network-title" hidden>
+        <div class="page-heading"><div><h1 id="network-title" tabindex="-1">Network</h1><p>IP configuration and physical link status</p></div></div>
+        <div class="dashboard-grid">
+            <form id="network-form" novalidate>
+                <fieldset class="panel">
+                    <legend>Configured address</legend>
+                    <div class="form-check form-switch mb-3"><input id="dhcp" name="dhcp" class="form-check-input" type="checkbox" role="switch"><label for="dhcp" class="form-check-label">DHCP</label></div>
+                    <div class="fields">
+                        <div><label for="static-ip" class="form-label">Static IPv4</label><input id="static-ip" name="ip" class="form-control mono" type="text" inputmode="decimal" spellcheck="false" required></div>
+                        <div><label for="netmask" class="form-label">Subnet mask or prefix</label><input id="netmask" name="netmask" class="form-control mono" type="text" inputmode="decimal" spellcheck="false" required><div class="form-text">For example, 255.255.255.0 or 24.</div></div>
+                        <div><label for="gateway" class="form-label">Gateway</label><input id="gateway" name="gateway" class="form-control mono" type="text" inputmode="decimal" spellcheck="false" required></div>
+                        <div><label for="dns1" class="form-label">DNS 1</label><input id="dns1" name="dns1" class="form-control mono" type="text" inputmode="decimal" spellcheck="false" required></div>
+                        <div><label for="dns2" class="form-label">DNS 2</label><input id="dns2" name="dns2" class="form-control mono" type="text" inputmode="decimal" spellcheck="false" required></div>
+                    </div>
+                </fieldset>
+                <div class="form-actions"><p class="form-status" role="status"></p><button class="btn btn-outline-secondary" type="reset" disabled>Discard changes</button><button class="btn btn-accent" type="submit" disabled>Save</button></div>
+            </form>
+            <div class="panel-stack">
+                <article class="panel">
+                    <div class="panel-heading"><h2>Current interface</h2><span class="metric-label" data-bind="net-mode"></span></div>
+                    <dl class="key-values">
+                        <div><dt>IPv4</dt><dd data-bind="ip" class="mono"></dd></div>
+                        <div><dt>Subnet mask</dt><dd data-bind="netmask" class="mono"></dd></div>
+                        <div><dt>Gateway</dt><dd data-bind="gateway" class="mono"></dd></div>
+                        <div><dt>DNS 1</dt><dd data-bind="dns1" class="mono"></dd></div>
+                        <div><dt>DNS 2</dt><dd data-bind="dns2" class="mono"></dd></div>
+                        <div><dt>MAC</dt><dd data-bind="mac" class="mono"></dd></div>
+                    </dl>
+                </article>
+                <article class="panel"><div class="panel-heading"><h2>Physical ports</h2></div><p class="panel-note">Both ports share one IP interface.</p><div data-widget="ethernet" class="ethernet-grid"></div></article>
+                <article class="panel">
+                    <div class="panel-heading"><h2>Shared protocols</h2></div>
+                    <dl class="key-values"><div><dt>Art-Net universe</dt><dd data-bind="artnet-universe"></dd></div><div><dt>sACN universe</dt><dd data-bind="sacn-universe"></dd></div><div><dt>sACN transport</dt><dd data-bind="sacn-transport"></dd></div><div><dt>sACN minimum priority</dt><dd data-bind="sacn-min-priority"></dd></div></dl>
+                    <a class="panel-link" href="#configuration">Edit protocol settings</a>
+                </article>
+            </div>
+        </div>
+    </section>
+
+    <section id="page-service" data-page="service" aria-labelledby="service-title" hidden>
+        <div class="page-heading"><div><h1 id="service-title" tabindex="-1">Service</h1><p>Device identification and diagnostics</p></div><span class="state-label" data-bind="connection"></span></div>
+        <div class="form-grid">
+            <article class="panel">
+                <div class="panel-heading"><h2>Device identity</h2></div>
+                <dl class="key-values">
+                    <div><dt>Brand</dt><dd data-bind="brand"></dd></div><div><dt>Model</dt><dd data-bind="model"></dd></div>
+                    <div><dt>Manufacturer ID</dt><dd data-bind="manufacturer" class="mono"></dd></div>
+                    <div><dt>RDM Model ID</dt><dd data-bind="model-id" class="mono"></dd></div>
+                    <div><dt>RDM UID</dt><dd data-bind="uid" class="mono"></dd></div><div><dt>MAC</dt><dd data-bind="mac" class="mono"></dd></div>
+                    <div><dt>Firmware</dt><dd data-bind="firmware" class="mono"></dd></div>
+                </dl>
+            </article>
+            <div class="panel-stack">
+                <article class="panel">
+                    <div class="panel-heading"><h2>Diagnostics</h2></div>
+                    <dl class="key-values"><div><dt>Device state</dt><dd data-bind="connection"></dd></div><div><dt>DMX port role</dt><dd data-bind="port"></dd></div><div><dt>Active source</dt><dd data-bind="active"></dd></div><div><dt>RDM responder</dt><dd data-bind="rdm"></dd></div></dl>
+                </article>
+                <article class="panel">
+                    <div class="panel-heading"><h2>Firmware update</h2></div>
+                    <p class="panel-note">Update, reboot and reset are unavailable.</p>
+                    <div class="d-flex flex-wrap gap-2"><button class="btn btn-outline-secondary" type="button" disabled>Update</button><button class="btn btn-outline-secondary" type="button" disabled>Reboot</button><button class="btn btn-outline-secondary" type="button" disabled>Reset</button></div>
+                </article>
+            </div>
+        </div>
+    </section>
+    <noscript><p class="alert alert-warning mt-3">Enable JavaScript to use the ADSW100 Web UI.</p></noscript>
+    <footer class="site-footer"><span>ADSW100 Web UI</span></footer>
+</main>
+</body>
+</html>

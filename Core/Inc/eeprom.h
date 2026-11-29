@@ -45,6 +45,9 @@ HAL_StatusTypeDef EE_GetLocalMAC48(uint8_t mac[6]);
 
 HAL_StatusTypeDef EE_LoadConfig(void);
 HAL_StatusTypeDef EE_SaveConfig(void);
+/* Main, bloccante: bit CFG della patch; EEPROM estranea e RAM attiva invariate. */
+HAL_StatusTypeDef EE_SaveConfigCandidate(const uint32_t *candidate, uint32_t mask);
+void EE_FormatCandidateDiagnostics(char *out, size_t capacity);
 /* Main, solo servizio CDC: salva identità/policy per il prossimo avvio.
    Il chiamante impone la finestra di fabbrica; non cambia la RAM attiva. */
 HAL_StatusTypeDef EE_SaveIdentity(uint8_t new_brand, uint8_t require_code);
