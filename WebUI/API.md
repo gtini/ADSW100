@@ -20,7 +20,7 @@ Esempio illustrativo di `status.json`. I valori seguenti sono esempi di payload 
 {
   "connection": "online",
   "device": {
-    "brand": "AXN System", "model": "NODIM01", "firmware": "1.4.0",
+    "brand": "AXX-Systems", "model": "NODIM01", "firmware": "1.4.0",
     "manufacturerId": "0x17FA", "modelId": "0x0060",
     "uid": "17FA:00000001", "mac": "02:00:00:00:00:01"
   },
@@ -53,7 +53,7 @@ Esempio illustrativo di `status.json`. I valori seguenti sono esempi di payload 
 }
 ```
 
-`null` indica un dato mancante, `false` un valore effettivamente letto come spento o inattivo. I 12 relè, i 4 ingressi e le 2 porte mantengono ordine fisso. DMX e NET accettano `on`, `off`, `blink`, `unknown`, `offline`. CONN deriva solo dal booleano `runtime.relayEnableCommand`. Gli stati sorgente sono `receiving`, `inactive`, `timeout`, `unknown`, `offline`. Il backend usa `timeout` solo se può distinguere un flusso scaduto da una sorgente mai osservata. In `runtime.network`, `dhcp: true` indica un lease corrente. In assenza di link o IPv4 corrente, `runtime.network` è `null`. Il flag DHCP configurato resta in `config.json`.
+`null` indica un dato mancante, `false` un valore effettivamente letto come spento o inattivo. I 12 relè, i 4 ingressi e le 2 porte mantengono ordine fisso. DMX e NET accettano `on`, `off`, `blink`, `unknown`, `offline`. SYS deriva solo dal booleano `runtime.relayEnableCommand`. Gli stati sorgente sono `receiving`, `inactive`, `timeout`, `unknown`, `offline`. Il backend usa `timeout` solo se può distinguere un flusso scaduto da una sorgente mai osservata. In `runtime.network`, `dhcp: true` indica un lease corrente. In assenza di link o IPv4 corrente, `runtime.network` è `null`. Il flag DHCP configurato resta in `config.json`.
 
 ## Configurazione condivisa
 
@@ -98,7 +98,7 @@ Formato di `config.json`. Ogni POST contiene solo i campi modificati del gruppo 
 | Brand, modello e firmware | `Brand_Current()` e tabella in `cfg_io.c`, macro in `defs.h`. Il checkout esaminato dichiara 1.4.0. ESTA 0x17FA e RDM Model ID 0x0060 sono definiti nel firmware. |
 | Relè | `Relay_GetOnMask()` / `rlyStatus[]` in `relay_driver.c`. Applicare una lettura coerente e rispettare `ST_UNKN`. Sono stati logici comandati, senza feedback dei contatti. |
 | Ingressi | `GPIO_DigitalInputsActiveMask()` acquisisce GPIOE in una lettura. IN 01=PE5, IN 02=PE6, IN 03=PE8, IN 04=PE7. Gli optoisolatori TLP291 U11–U14 della rev. 1.1 portano il segnale a massa quando attivi. I pull-up da 2,2 kΩ sono esterni. Il firmware inizializza PE8 in USER CODE. Le etichette legacy CubeMX su PE5/6/7 restano generate e non sono usate per l’ordine applicativo. |
-| LED pannello | CONN visualizza `runtime.relayEnableCommand`. Il MCU commuta PE4 / RL_ENABLE nel task da 1 ms per retriggerare il 74LVC1G123. Il booleano indica una commutazione entro gli ultimi due tick HAL, inclusa una tolleranza di un tick. Il circuito produce RELAY_EN a valle, senza feedback al MCU. DMX e NET conservano i rispettivi stati semantici. |
+| LED pannello | SYS visualizza `runtime.relayEnableCommand`. Il MCU commuta PE4 / RL_ENABLE nel task da 1 ms per retriggerare il 74LVC1G123. Il booleano indica una commutazione entro gli ultimi due tick HAL, inclusa una tolleranza di un tick. Il circuito produce RELAY_EN a valle, senza feedback al MCU. DMX e NET conservano i rispettivi stati semantici. |
 | DMX / Art-Net / sACN | Buffer pubblicato, conteggio e timeout DMX in `dmx_512.c`, viste slot in `artnet.c` e `sacn.c`. Il callback main-only usa la vista del frame pubblicato già usata dai relè. `active_proto` è accettato in Auto solo se la vista contiene ancora un frame valido. Le sorgenti senza dati sono `inactive` finché manca una distinzione affidabile tra frame scaduto e mai ricevuto. |
 | RDM | `RDM_Init()` costruisce il UID da un EUI valido. `RDM_FormatDiagnostics()` espone enable, UID e contatori tra cui validi, tardivi, malformati e busy. L’endpoint usa uno snapshot strutturato degli stessi dati. L'ascolto RDM in Node resta legato alle finestre RX. |
 | LAN9303 Link | `LAN9303_ReadPortDiagnostics()` legge la cache. Il campionatore verifica BYTE_TEST e legge due volte BMSR per PHY usando la seconda lettura. Stato con validità separata per porta. La configurazione Ethernet corrente continua a usare `LAN9303_GetLinkState()` aggregato. PHY1 corrisponde a J1, PHY2 a J3. |

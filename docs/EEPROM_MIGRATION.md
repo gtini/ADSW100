@@ -1,5 +1,13 @@
 # EEPROM: compatibilità e migrazione Videlio
 
+## Bus clear sperimentale al boot
+
+La build opt-in sospende l’accesso alla configurazione quando il bus rimane bloccato. Pur senza inviare indirizzi o dati, clock e STOP possono completare una transazione slave interrotta. Il confronto fisico della configurazione, dei metadati NFC e dell’EUI prima e dopo la prova è parte del [collaudo](AUDIT.md#bus-clear-sperimentale-al-boot).
+
+## Lettura fallita dopo USB DFU — 29 novembre 2026
+
+Il log riporta HAL_ERROR sulle letture tail, EUI e INIT; i byte a zero provengono dal buffer iniziale della lettura fallita. Il power-cycle ripristina l'accesso nel caso riportato. La schermata EEPROM READ ERROR distingue il fallimento I/O dal magic difforme letto con successo. La nuova fotografia RAM in `boot?` registra esito RTC e ping EEPROM. Per le acquisizioni usare [la procedura di banco](AUDIT.md#acquisizione-durante-il-blocco).
+
 ## Salvataggio da Web UI
 
 L’endpoint POST accoda un candidato per il main. Le API CFG condivise validano campi e limiti, poi `EE_SaveConfigCandidate` legge e valida la struttura esistente, usa il formato e le protezioni già in uso e verifica il read-back. Solo i campi esplicitamente inclusi nella patch sono validati e codificati. Il resto dello snapshot è preservato byte per byte, inclusi indirizzi legacy non ammessi dai nuovi SET e identità già programmate per il prossimo riavvio. Solo dopo esito positivo i campi modificati diventano attivi tramite CFG. Pannello, salvataggi RDM e riserva NFC/I²C hanno priorità. Nessuna scrittura di default, provisioning o modifica della mappa. Un errore lascia la RAM precedente. Le scritture in place non rendono atomica la EEPROM su errore a metà scrittura o perdita di alimentazione.
@@ -198,7 +206,7 @@ Sono utilizzabili dall'applicazione 0x00..0x7F. Magic, indirizzi e codifiche dei
 | Offset | Campo | Codifica corrente |
 |---|---|---|
 | 0x02 | Versione struttura, byte già riservato | 0x02 completa; 0x00 scrittura metadati pendente |
-| 0x25 | Brand con discriminante incorporato | 0xD0 AXN System/NODIM01; 0xD1 Videlio HMS/ADSW100; 0xD2 Generic/NODIM01 |
+| 0x25 | Brand con discriminante incorporato | 0xD0 AXX-Systems/NODIM01; 0xD1 Videlio HMS/ADSW100; 0xD2 Generic/NODIM01 |
 | 0x26 | Richiesta codice con discriminante incorporato | 0xA4 disabilitata, 0xA5 abilitata |
 
 Il brand in RAM/API resta 0/1/2, la policy 0/1. I bit alti dei byte persistenti distinguono i campi nuovi da memoria legacy indefinita; non sono parametri o copie ulteriori. Il riconoscimento richiede insieme magic, parametri legacy validi, versione e campi marcati coerenti. Il solo byte 0x02 non classifica una EEPROM: i test provano tutte le sue 256 combinazioni legacy con area aggiunta non inizializzata.
@@ -211,7 +219,7 @@ La migrazione valida imposta pertanto **Brand1 Videlio e menu_code_required=1**,
 
 | Brand | Default quando selezionato via CDC | Override CDC |
 |---|---:|---|
-| 0 AXN System | 0 | 0 oppure 1 nei primi 30 s |
+| 0 AXX-Systems | 0 | 0 oppure 1 nei primi 30 s |
 | 1 Videlio HMS | 1 | 0 oppure 1 nei primi 30 s |
 | 2 Generic | 0 | Sempre 0; richiesta 1 rifiutata |
 

@@ -18,7 +18,7 @@ const network = {
 
 test("Identità e letture reali provengono soltanto dallo snapshot HTTP", async () =>
 {
-    for (const [brand, model] of [["AXN System", "NODIM01"], ["Videlio HMS", "ADSW100"], ["Generic", "NODIM01"]])
+    for (const [brand, model] of [["AXX-Systems", "NODIM01"], ["Videlio HMS", "ADSW100"], ["Generic", "NODIM01"]])
     {
         const adapter = createAdapter(async path =>
         {
@@ -139,7 +139,7 @@ test("Validazione indirizzi e maschere IPv4 statiche", () =>
     assert.equal(ipv4("32", true), null);
 });
 
-test("CONN riflette soltanto il comando RELAY_EN", async () =>
+test("SYS riflette soltanto il comando RELAY_EN", async () =>
 {
     let state = false;
     const adapter = createAdapter(async () =>

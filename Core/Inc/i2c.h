@@ -41,6 +41,14 @@ extern I2C_HandleTypeDef hi2c1;
 void MX_I2C1_Init(void);
 
 /* USER CODE BEGIN Prototypes */
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+#include <stdbool.h>
+#include <stddef.h>
+
+/* Main, prima dei client RTC/EEPROM/NFC. Configurazione finale con MX_I2C1_Init. */
+bool I2C1_BootReady(void);
+void I2C1_FormatBootClear(char *out, size_t capacity);
+#endif
 
 /* USER CODE END Prototypes */
 

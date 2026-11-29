@@ -161,10 +161,11 @@
             }
             else if (kind === "panel")
             {
-                const keys = ["conn", "dmx", "net"];
-                tiles = keys.map(key => ledTile(key.toUpperCase()));
-                tiles[0].tile.title = "Relay enable command (watchdog retrigger). No hardware feedback.";
-                render = ({ runtime }) => tiles.forEach((item, index) => item.render(runtime.panel[keys[index]]));
+                const indicators = [["conn", "SYS"], ["dmx", "DMX"], ["net", "NET"]];
+                tiles = indicators.map(([, label]) => ledTile(label));
+                tiles[0].tile.title = "SYS: relay enable command (watchdog retrigger). No hardware feedback.";
+                render = ({ runtime }) =>
+                    tiles.forEach((item, index) => item.render(runtime.panel[indicators[index][0]]));
             }
             else
             {
@@ -232,14 +233,15 @@
     function makeChannel(slot, relayIndex)
     {
         const tile = element("div", "monitor-channel");
-        const label = relayIndex === null ? `Slot ${slot}`
-            : slot !== null && slot <= 512 ? `Slot ${slot}` : `Relay ${relayIndex + 1}`;
+        const unavailableSlot = slot === null || slot > 512;
+        const kind = unavailableSlot ? "Relay" : "Slot";
+        const number = unavailableSlot ? relayIndex + 1 : slot;
         const value = element("span", "monitor-channel-value");
         const bar = element("progress", "monitor-bar");
-        const unavailableSlot = slot === null || slot > 512;
         bar.max = 255;
-        bar.setAttribute("aria-label", `${label} level`);
-        tile.append(element("span", "monitor-channel-number", label), value, bar);
+        bar.setAttribute("aria-label", `${kind} ${number} level`);
+        tile.append(element("span", "monitor-channel-kind", kind),
+            element("span", "monitor-channel-number", String(number)), value, bar);
         return { tile, slot, value, bar, unavailableSlot };
     }
 

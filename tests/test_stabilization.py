@@ -224,11 +224,13 @@ int main(void) {
  uint8_t pkt[530]={0};memcpy(pkt,"Art-Net",8);pkt[9]=0x50;pkt[11]=14;pkt[14]=0x34;pkt[15]=0x12;pkt[16]=2;pkt[17]=1;
  struct pbuf *p=pbuf_alloc(0,530,0);memcpy(p->payload,pkt,530);artnet_udp_recv(NULL,&pcb,p,&ip,6454);assert(!ArtNet_FindUniverse(0x1234,false));
  pkt[17]=0;p=pbuf_alloc(0,530,0);memcpy(p->payload,pkt,530);artnet_udp_recv(NULL,&pcb,p,&ip,6454);assert(ArtNet_GetSlotsView(0x1234,&out)==512);
+ const char *manufacturer_names[]={"AXX-Systems","Videlio HMS","Generic"};
  for (unsigned id=0;id<BRAND_COUNT;id++) {
   brand=id;send_artpoll_reply(&ip,6454);assert(reply[24]==0xFA && reply[25]==0x17);
   assert(reply[20]==0xFF && reply[21]==0xFF);
   assert(strcmp((char *)reply+26,Brand_Current()->model)==0);
-  assert(strstr((char *)reply+44,Brand_Current()->manufacturer));
+  assert(strcmp(Brand_Current()->manufacturer,manufacturer_names[id])==0);
+  assert(strstr((char *)reply+44,manufacturer_names[id]));
  }
  assert(Brand_GetInfo(3)==NULL && Brand_GetInfo(255)==NULL);
  ArtNet_StopListening();assert(ArtNet_GetSlotsView(0x1234,&out)==0);
@@ -1055,6 +1057,12 @@ static unsigned __get_IPSR(void) {return 0;}
 static unsigned HAL_I2C_GetState(I2C_HandleTypeDef *h) {return h->State;}
 static int hiwdg1;
 static void HAL_IWDG_Refresh(int *h) {(void)h;wd_refreshes++;}
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+static void I2C1_FormatBootClear(char *out, size_t capacity)
+{
+ snprintf(out,capacity," clear=scl-low in=0 out=0 clocks=0 i2crst=0\r\n");
+}
+#endif
 static void LCD_Clear(void) {screen[0]=0;}
 static void LCD_DrawText(const char *s,int a,int b,int c,int d,int e) {
  (void)a;(void)b;(void)c;(void)d;(void)e;snprintf(screen,sizeof screen,"%s",s);
@@ -1075,6 +1083,16 @@ int main(void) {
  const uint8_t eui[]={0xFC,0x0F,0xE7,0x16,0x45,0x70};memcpy(memory+0xFA,eui,6);
  uint8_t preserved[128];memcpy(preserved,memory,128);unsigned before=writes;
  Startup_RecordEntry();assert(startup_diag.reset==0x10000000 && startup_diag.vtor==0x08000000);
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+ input_mode=1;
+ if(setjmp(boot_exit)==0) {Startup_SimpleUnlock();assert(0);}
+ assert(!strcmp(screen,"I2C bus error") && startup_diag.stage==5);
+ assert(!startup_diag.magic_attempted && factory_calls==0);
+ char blocked[320];Startup_FormatDiagnostics(blocked,sizeof blocked);
+ assert(strstr(blocked,"rc=-1") && strstr(blocked,"ping=-1 clear=scl-low"));
+ assert(writes==before && !memcmp(memory,preserved,128));
+ startup_bus_ready=true;boot_reads=0;input_mode=0;
+#endif
  assert(Startup_SimpleUnlock()==1 && startup_diag.stage==3 && factory_calls==0 && boot_reads==0);
  assert(writes==before && !memcmp(memory,preserved,128));
  for(int status=1;status<=3;status++) {
@@ -1083,7 +1101,8 @@ int main(void) {
   assert(!strcmp(screen,"EEPROM read error") && startup_diag.stage==5);
   assert(startup_diag.magic_status==status && factory_calls==0);
   char diag[320];Startup_FormatDiagnostics(diag,sizeof diag);
-  assert(strstr(diag,"magic=----") && strstr(diag,"ISR=00008000") && strstr(diag,"lines=3\r\n"));
+  assert(strstr(diag,"magic=----") && strstr(diag,"ISR=00008000") && strstr(diag,"lines=3 "));
+  assert(strstr(diag,"rtc=0 rtcISR=00000000 rtcErr=0 rtcLines=0 ping=-1"));
   assert(writes==before && !memcmp(memory,preserved,128));
  }
  boot_read_failure=HAL_OK;memory[0]=memory[1]=0;memcpy(preserved,memory,128);
@@ -1105,9 +1124,9 @@ int main(void) {
     harness = '#include "h_files.h"\n'+mocks
     harness += f'#include "{ROOT / "Core/Src/cfg_io.c"}"\n#include "{ROOT / "Core/Src/eeprom.c"}"\n'
     (tmp/'test-boot.c').write_text(harness+diagnostic+unlock+body)
-    for optimization in ('-O0','-Os'):
+    for optimization, flags in (('-O0', []), ('-Os', ['-DADSW_I2C_BOOT_RECOVERY'])):
         exe=tmp/'test-boot'
-        subprocess.run([os.environ.get('CC','cc'),'-std=c11',optimization,'-fsanitize=address,undefined',
+        subprocess.run([os.environ.get('CC','cc'),'-std=c11',optimization,*flags,'-fsanitize=address,undefined',
                         '-fno-sanitize-recover=all','-Werror=implicit-function-declaration',
                         '-I'+str(tmp),'-I'+str(ROOT/'Core/Inc'),str(tmp/'test-boot.c'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)

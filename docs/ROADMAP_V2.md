@@ -6,6 +6,18 @@
 
 # ADSW100 v2.0.0 — roadmap incrementale
 
+## Bus clear sperimentale al boot
+
+- [x] Preparare build opt-in con bus clear limitato, verifica dei livelli, reset mirato I2C1 e blocco degli accessi in caso di fallimento.
+- [ ] Collaudare power-cycle, NRST, DFU senza flash e DFU con programmazione. Confrontare EEPROM/EUI, RTC e NFC secondo il [piano di banco](AUDIT.md#bus-clear-sperimentale-al-boot).
+
+## Errore I²C applicativo dopo USB DFU — 29 novembre 2026
+
+- [x] Ricostruire sequenza GPIO/I2C1/RTC/EEPROM e confrontarla con il firmware precedente al Web. Esporre in `boot?` esito RTC e ping EEPROM.
+- [x] Acquisire le query dopo NRST: I2C1 BUSY e PB6/PB7 basse già prima del RTC. La CDC applicativa compare solo dopo NRST.
+- [ ] Acquisire le forme d’onda da Leave DFU, durante NRST e dopo il rilascio. Confrontare con NRST senza DFU e power-cycle secondo la [matrice banco](AUDIT.md#matrice-banco--da-eseguire).
+- [ ] Confermare la causa prima di introdurre recovery e validare sullo stesso caso riprodotto.
+
 ## Allineamento SDCP2 / ST2FW v3 — 22 novembre 2026
 
 - [x] Confrontare DRV_STG4 e URC01 effettivi. Pubblicare SCHEMA_REF da 4 byte e mantenere le 15 istanze ADSW100 già assegnate a 17FA:0060 rev1.
@@ -306,7 +318,7 @@ Verifica: USB enumerazione/trasferimenti, I²C, DMX e rete sotto carico; confron
 
 ## Fase 5 — branding e identificativi
 
-- [x] Tabella unica: Brand0 AXN System/NODIM01; Brand1 Videlio HMS/ADSW100; Brand2 Generic/NODIM01.
+- [x] Tabella unica: Brand0 AXX-Systems/NODIM01; Brand1 Videlio HMS/ADSW100; Brand2 Generic/NODIM01.
 - [x] Testi pannello e Art-Net dalla tabella unica; API pronta per RDM/web futuri.
 - [ ] Integrare i testi in RDM/web quando verranno implementati.
 - [x] Preferenza persistente codice menu, migrazione legacy Videlio con codice ON e provisioning CDC verificati.
@@ -339,7 +351,7 @@ Verifica: round-trip di ogni campo su tutti i canali, permessi e persistenza; di
 - [x] Fase grafica collaudata con demo. Frontend definitivo senza demo, temi Dark/Light e adapter same-origin verificati con fixture HTTP e API assenti. [Contratto HTTP](../WebUI/API.md) aggiornato.
 - [x] Getter GPIO per quattro ingressi attivi bassi e getter LAN9303 per link e contatori RX/TX per porta, con test host e build ARM Release.
 - [x] HTTPD lwIP 2.2.1 e filesystem ROM. Cinque endpoint operativi con viste reali e POST differito via CFG e salvataggio comune con read-back. Test HTTP su stack lwIP host e build ARM Debug/Release.
-- [x] Correzione Web per patch limitate ai campi richiesti, diagnostica CDC `web?` e CONN legato al comando RELAY_EN.
+- [x] Correzione Web per patch limitate ai campi richiesti, diagnostica CDC `web?` e indicatore SYS legato al comando RELAY_EN.
 - [ ] Verificare telemetria sul dispositivo, inclusi LED, link e activity di ciascuna Ethernet, polarità e mapping dei quattro ingressi e stato logico dei relè. Quantificare flash asset, heap/pbuf e latenza servizio relè con HTTP concorrente.
 
 Resta il [collaudo su dispositivo](../WebUI/README.md#collaudo-su-banco), inclusi riconnessione dopo cambio IP, budget real-time e misure della memoria durante download e salvataggi concorrenti.
@@ -380,3 +392,8 @@ Verifica: flash/recovery USB e DMX da URC01 su hardware, senza cancellare boot v
 - [x] Correzioni relè/DMX/protocolli/EEPROM/NFC/USB implementate dopo CubeMX; dettaglio e limiti in AUDIT.md.
 
 Codice generato effettivamente a 480 MHz e correzioni applicative presenti. Verifiche software superate; nessuna certificazione hardware o rilascio definitivo. Nessun commit o tag creato.
+
+## Compatibilità CubeMX
+
+- [x] Audit di sorgenti, `.ioc`, linker e middleware contro le baseline Git.
+- [ ] Alla prossima rigenerazione, confrontare l'output in copia isolata e verificare linker, patch HTTP, MPU/cache, IRQ I2C1 e mapping ingressi secondo [l'audit CubeMX](CUBEMX_AUDIT.md).

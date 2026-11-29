@@ -348,16 +348,27 @@ body
     max-height: 35rem;
     overflow: auto;
 }
-.monitor-channel { padding: .52rem .4rem; text-align: center; }
-.monitor-channel-number { display: block; font-size: .875rem; color: var(--muted); }
+.monitor-channel
+{
+    display: grid;
+    grid-template-rows: 1rem 1rem 1.375rem .28rem;
+    align-items: center;
+    row-gap: .12rem;
+    padding: .4rem;
+    text-align: center;
+}
+.monitor-channel-kind, .monitor-channel-number { font-size: .875rem; color: var(--muted); }
+.monitor-channel-number { font-variant-numeric: tabular-nums; }
 .monitor-channel-value { font-weight: 680; font-size: 1.1rem; }
-.monitor-bar { display: block; height: .28rem; margin-top: .3rem; width: 100%; appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--line); }
+.monitor-bar { display: block; height: .28rem; width: 100%; appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--line); }
 .monitor-bar::-webkit-progress-bar { background: var(--line); }
 .monitor-bar::-webkit-progress-value { background: var(--bar); }
 .monitor-bar::-moz-progress-bar { background: var(--bar); }
 
 .site-footer { display: flex; justify-content: space-between; gap: 1rem; margin-top: 1.5rem; padding-top: .7rem; border-top: 1px solid var(--line); font-size: .8125rem; color: var(--muted); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* La specificità conserva il contorno anche sui controlli Bootstrap. */
+:root :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.page-heading h1[tabindex="-1"]:focus { outline: none; }
 [hidden] { display: none !important; }
 
 @media (max-width: 1000px)

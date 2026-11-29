@@ -46,7 +46,7 @@ python3 tests/test_nfc.py
 
 1. Salvare i valori correnti della configurazione. Scollegare DMX, entrare in USB DFU ROM ST e programmare l’HEX di Release. Per usare il BIN impostare base `0x08000000`. Uscire dalla modalità DFU e verificare l’avvio.
 2. Collegare Ethernet. Leggere l’IP da pannello oppure dal lease DHCP e aprirlo nel browser. Confrontare marca, modello, MAC e UID RDM.
-3. In Home comandare i 12 relè e attivare i quattro ingressi singolarmente. Verificare la numerazione PE5/PE6/PE8/PE7 nel sinottico e osservare i LED DMX e NET. Verificare CONN come indicazione del comando periodico PE4 / RELAY_EN, separata da Ethernet e dallo stato fisico della potenza relè.
+3. In Home comandare i 12 relè e attivare i quattro ingressi singolarmente. Verificare la numerazione PE5/PE6/PE8/PE7 nel sinottico e osservare i LED DMX e NET. Verificare SYS come indicazione del comando periodico PE4 / RELAY_EN, separata da Ethernet e dallo stato fisico della potenza relè.
 4. Usare un cavo per volta e scollegare/ricollegare J1 e J3. Con entrambi collegati, generare traffico su ciascuna porta e confrontare link e activity Web. Verificare che l’IP sia unico.
 5. In Monitor confrontare valori noti DMX, Art-Net e sACN, inclusi frame corti, universo Art-Net zero e perdita della sorgente. Provare la vista a 12 canali e quella a 512 slot.
 6. Con Port Mode IN, provare Source Mode sACN → Auto → DMX → Art-Net → sACN. Dopo il primo salvataggio leggere `web?` su CDC. Rileggere poi dopo riavvio e controllare brand, MAC, rete e Port Mode. Provare anche i ruoli Node e ripristinare i valori iniziali.

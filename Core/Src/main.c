@@ -226,12 +226,17 @@ typedef struct
 {
     uint32_t reset, vtor, msp, mask, control, ipsr;
     uint32_t error, state, lock, isr, cr1, lines;
-    HAL_StatusTypeDef magic_status, config_status;
+    uint32_t rtc_isr, rtc_error, rtc_lines;
+    HAL_StatusTypeDef magic_status, config_status, ping_status;
+    bool rtc_ok;
     uint16_t magic;
     uint8_t stage, mac_source;
-    bool magic_attempted, config_attempted;
+    bool magic_attempted, config_attempted, ping_attempted;
 } startup_diagnostic_t;
 static startup_diagnostic_t startup_diag;
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+static bool startup_bus_ready;
+#endif
 
 /* Main prima di HAL_Init; SystemInit e startup C sono già stati eseguiti. */
 static void Startup_RecordEntry(void)
@@ -253,7 +258,7 @@ void Startup_FormatDiagnostics(char *out, size_t capacity)
     {
         snprintf(magic, sizeof magic, "%04X", startup_diag.magic);
     }
-    snprintf(out, capacity, "boot stage=%u rc=%d magic=%s cfg=%d mac=%u brand_ram=%u reset=%08lX VTOR=%08lX MSP=%08lX mask=%08lX control=%lX ipsr=%lu hal=%lX lock=%lu err=%lX ISR=%08lX CR1=%08lX lines=%lu\r\n",
+    snprintf(out, capacity, "boot stage=%u rc=%d magic=%s cfg=%d mac=%u brand_ram=%u reset=%08lX VTOR=%08lX MSP=%08lX mask=%08lX control=%lX ipsr=%lu hal=%lX lock=%lu err=%lX ISR=%08lX CR1=%08lX lines=%lu rtc=%u rtcISR=%08lX rtcErr=%lX rtcLines=%lu ping=%d\r\n",
              startup_diag.stage, startup_diag.magic_attempted ? (int)startup_diag.magic_status : -1,
              magic, startup_diag.config_attempted ? (int)startup_diag.config_status : -1,
              startup_diag.mac_source, brand, (unsigned long)startup_diag.reset,
@@ -261,7 +266,15 @@ void Startup_FormatDiagnostics(char *out, size_t capacity)
              (unsigned long)startup_diag.mask, (unsigned long)startup_diag.control,
              (unsigned long)startup_diag.ipsr, (unsigned long)startup_diag.state,
              (unsigned long)startup_diag.lock, (unsigned long)startup_diag.error,
-             (unsigned long)startup_diag.isr, (unsigned long)startup_diag.cr1, (unsigned long)startup_diag.lines);
+             (unsigned long)startup_diag.isr, (unsigned long)startup_diag.cr1, (unsigned long)startup_diag.lines,
+             (unsigned)startup_diag.rtc_ok, (unsigned long)startup_diag.rtc_isr,
+             (unsigned long)startup_diag.rtc_error, (unsigned long)startup_diag.rtc_lines,
+             startup_diag.ping_attempted ? (int)startup_diag.ping_status : -1);
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+    size_t used = capacity ? strlen(out) : 0;
+    if (used >= 2 && out[used - 1] == '\n')
+        I2C1_FormatBootClear(out + used - 2, capacity - used + 2);
+#endif
 }
 
 void hardware_check(void)
@@ -278,7 +291,9 @@ void hardware_check(void)
 
     // 1) Ping EEPROM I2C (indirizzo 7-bit definito in EE_I2C_ADDR_7B)
 
-    if (HAL_I2C_IsDeviceReady(&hi2c1, EE_I2C_ADDR_7B << 1, 2, 10) != HAL_OK)
+    startup_diag.ping_attempted = true;
+    startup_diag.ping_status = HAL_I2C_IsDeviceReady(&hi2c1, EE_I2C_ADDR_7B << 1, 2, 10);
+    if (startup_diag.ping_status != HAL_OK)
     {
         USB_Printf("EEPROM: NOT FOUND at 0x%02X\n", EE_I2C_ADDR_7B);
         USB_Printf("=== End HW Check ===\n");
@@ -529,8 +544,17 @@ static int Startup_SimpleUnlock(void)
      Un bus illeggibile non autorizza provisioning, reset o scritture EEPROM. */
   uint8_t init[2] = {0};
   startup_diag.stage = 2;
-  startup_diag.magic_attempted = true;
-  startup_diag.magic_status = EE_Read(EE_OFFS_INIT, init, sizeof init);
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+  if (!startup_bus_ready)
+  {
+    startup_diag.magic_status = HAL_BUSY;
+  }
+  else
+#endif
+  {
+    startup_diag.magic_attempted = true;
+    startup_diag.magic_status = EE_Read(EE_OFFS_INIT, init, sizeof init);
+  }
   startup_diag.magic = (uint16_t)((uint16_t)init[0] << 8 | init[1]);
   startup_diag.error = hi2c1.ErrorCode;
   startup_diag.state = HAL_I2C_GetState(&hi2c1);
@@ -542,8 +566,18 @@ static int Startup_SimpleUnlock(void)
   {
     startup_diag.stage = 5;
     LCD_Clear();
-    LCD_DrawText("EEPROM read error", 0, 20, 0, 0, 0);
-    USB_Printf("EEPROM read failed: rc=%u; boot? / i2c? / ee?\r\n", startup_diag.magic_status);
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+    if (!startup_bus_ready)
+    {
+      LCD_DrawText("I2C bus error", 0, 20, 0, 0, 0);
+      USB_Printf("I2C boot blocked; boot? / i2c? / ee?\r\n");
+    }
+    else
+#endif
+    {
+      LCD_DrawText("EEPROM read error", 0, 20, 0, 0, 0);
+      USB_Printf("EEPROM read failed: rc=%u; boot? / i2c? / ee?\r\n", startup_diag.magic_status);
+    }
     while (1)
     {
       char diagnostic_line[160];
@@ -740,7 +774,17 @@ int main(void)
 
   LCD_Init();          // inizializza HW
   LCD_Clear();         // pulisci RAM
-  RTC_I2C_Init();
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+  startup_bus_ready = I2C1_BootReady();
+  if (startup_bus_ready)
+#endif
+  {
+    startup_diag.rtc_ok = RTC_I2C_Init();
+  }
+  /* Prima della scansione, che può consumare flag e sovrascrivere ErrorCode. */
+  startup_diag.rtc_isr = hi2c1.Instance->ISR;
+  startup_diag.rtc_error = hi2c1.ErrorCode;
+  startup_diag.rtc_lines = (GPIOB->IDR >> 6) & 3u;
   NFC_RecordBoot(2, 0);
 
   InitDMX512(&huart1);
@@ -748,7 +792,12 @@ int main(void)
   InitUserInterface();
 
   // Diagnostica EEPROM / MAC / cfg
-  hardware_check();
+#if defined(ADSW_I2C_BOOT_RECOVERY)
+  if (startup_bus_ready)
+#endif
+  {
+    hardware_check();
+  }
   NFC_RecordBoot(3, 0);
 
   // Verifica NFC

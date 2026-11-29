@@ -137,7 +137,7 @@ const char *NET_LED_State(void) { return "blink"; }
 const brand_info_t *Brand_Current(void)
 {
     static const brand_info_t names[] = {
-        {"AXN System", "NODIM01"}, {"Videlio HMS", "ADSW100"}, {"Generic", "NODIM01"}
+        {"AXX-Systems", "NODIM01"}, {"Videlio HMS", "ADSW100"}, {"Generic", "NODIM01"}
     };
     return &names[brand];
 }
@@ -276,7 +276,8 @@ int main(void)
     Get("/app.js", 200, "monitor-scope");
     Get("/style.css", 200, ".monitor-channels-grid");
     Get("/demo.js", 404, "not_found");
-    Get("/api/status.json", 200, "\"inputs\":[true,false,false,true]");
+    Get("/api/status.json", 200, "\"brand\":\"AXX-Systems\",\"model\":\"NODIM01\"");
+    assert(strstr(received,"\"inputs\":[true,false,false,true]"));
     assert(strstr(received,"\"relayEnableCommand\":true"));
     assert(strstr(received,"\"relays\":[true,false,true,false,true,false,true,false,true,false,true,null]"));
     assert(strstr(received,"\"activityCount\":19") && strstr(received,"\"connection\":\"online\""));

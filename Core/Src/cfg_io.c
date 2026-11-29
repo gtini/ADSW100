@@ -15,7 +15,7 @@ static const brand_info_t brand_table[BRAND_COUNT] =
 {
     [BRAND_AXN] =
     {
-        "AXN System", model_nodim, 0
+        "AXX-Systems", model_nodim, 0
     },
     [BRAND_VIDELIO] =
     {
