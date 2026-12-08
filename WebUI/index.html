@@ -50,9 +50,22 @@
         </article>
         <div class="dashboard-grid">
             <div class="panel-stack">
-                <article class="panel">
-                    <div class="panel-heading"><div><h2>Relay outputs</h2><p>Logical state commanded by the device</p></div><span class="metric-label" data-bind="relay-count"></span></div>
+                <article class="panel" id="relay-controls">
+                    <div class="panel-heading relay-controls-heading">
+                        <div><h2>Relay outputs</h2><p>Logical state commanded by the device</p></div>
+                        <div class="relay-actions">
+                            <button type="button" class="btn btn-sm theme-button" id="relay-mode" disabled>Enable manual</button>
+                            <strong class="relay-warning" id="relay-warning" hidden>
+                                <span aria-hidden="true">&#x26A0;&#xFE0E;</span> MANUAL MODE ACTIVE
+                            </strong>
+                        </div>
+                    </div>
+                    <p id="relay-help" class="panel-note" hidden></p>
                     <div data-widget="relays" class="relay-grid"></div>
+                    <div class="relay-footer">
+                        <p id="relay-message" class="panel-note" role="status"></p>
+                        <span class="metric-label" data-bind="relay-count"></span>
+                    </div>
                 </article>
                 <article class="panel">
                     <div class="panel-heading"><div><h2>Digital inputs</h2><p>Current input states</p></div></div>

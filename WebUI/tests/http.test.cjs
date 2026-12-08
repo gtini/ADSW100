@@ -16,6 +16,90 @@ const network = {
     dhcp: true, ip: "0.0.0.0", netmask: "0.0.0.0", gateway: "0.0.0.0", dns1: "0.0.0.0", dns2: "0.0.0.0"
 };
 
+test("Comandi relè espliciti e conferma con un nuovo snapshot", async () =>
+{
+    const runtime = {
+        relayManualMode: false, relayEnableCommand: true,
+        relayRevision: 0, relays: Array(12).fill(false)
+    };
+    let responseMode;
+    const request = async (path, options) =>
+    {
+        if (path === "/api/status.json")
+        {
+            assert.equal(options.headers, undefined);
+            if (responseMode === "offline") throw new Error("offline");
+            return reply({ runtime });
+        }
+        assert.equal(options.method, "POST");
+        assert.deepEqual(Object.entries(options.headers), [["Content-Type", "application/json"]]);
+        const body = JSON.parse(options.body);
+        if (responseMode === "stale") return reply({ error: "relay_state_changed" }, 409);
+        if (responseMode === "denied") return reply(null, 403);
+        if (responseMode === "offline") throw new Error("offline");
+        if (responseMode === "mismatch") return reply({ accepted: true });
+        if (path === "/api/relay/manual")
+        {
+            assert.deepEqual(body, { enabled: body.enabled, revision: runtime.relayRevision });
+            runtime.relayManualMode = body.enabled;
+        }
+        else
+        {
+            assert.equal(path, "/api/relay/output");
+            assert.deepEqual(body, { index: body.index, on: body.on, revision: runtime.relayRevision });
+            runtime.relays[body.index - 1] = body.on;
+        }
+        runtime.relayRevision++;
+        return reply({ accepted: true });
+    };
+    const adapter = createAdapter(request);
+    await adapter.pollStatus();
+    assert.equal(adapter.readStatus().runtime.relayManualMode, false);
+    assert.equal((await adapter.commandRelay(0, true, 0)).verified, true);
+    const secondClient = createAdapter(request);
+    await secondClient.pollStatus();
+    assert.equal(secondClient.readStatus().runtime.relayManualMode, true);
+    for (let i = 1; i <= 12; i++)
+    {
+        for (const on of [true, false])
+        {
+            assert.equal((await adapter.commandRelay(i, on, runtime.relayRevision)).verified, true);
+            assert.equal(adapter.readStatus().runtime.relays[i - 1], on);
+        }
+    }
+    responseMode = "mismatch";
+    assert.equal((await adapter.commandRelay(1, true, runtime.relayRevision)).verified, false);
+    responseMode = "stale";
+    assert.equal((await adapter.commandRelay(1, true, 0)).error, "relay_state_changed");
+    responseMode = "denied";
+    assert.equal((await adapter.commandRelay(1, true, runtime.relayRevision)).verified, false);
+    responseMode = "offline";
+    assert.equal((await adapter.commandRelay(1, true, runtime.relayRevision)).verified, false);
+    assert.equal(adapter.readStatus().connection, "offline");
+    assert.equal(adapter.readStatus().runtime.relayManualMode, null);
+    responseMode = undefined;
+    assert.equal((await adapter.commandRelay(0, false, runtime.relayRevision)).verified, true);
+    await secondClient.pollStatus();
+    assert.equal(secondClient.readStatus().runtime.relayManualMode, false);
+});
+
+test("Uno snapshot avviato prima del comando non annulla lo stato verificato", async () =>
+{
+    let resolveOld;
+    let reads = 0;
+    const adapter = createAdapter(async path =>
+    {
+        if (path === "/api/relay/manual") return reply({ accepted: true });
+        if (++reads === 1) return new Promise(resolve => { resolveOld = resolve; });
+        return reply({ runtime: { relayManualMode: true, relayRevision: 1 } });
+    });
+    const inFlight = adapter.pollStatus();
+    assert.equal((await adapter.commandRelay(0, true, 0)).verified, true);
+    resolveOld(reply({ runtime: { relayManualMode: false, relayRevision: 0 } }));
+    await inFlight;
+    assert.equal(adapter.readStatus().runtime.relayManualMode, true);
+});
+
 test("Identità e letture reali provengono soltanto dallo snapshot HTTP", async () =>
 {
     for (const [brand, model] of [["AXX-Systems", "NODIM01"], ["Videlio HMS", "ADSW100"], ["Generic", "NODIM01"]])

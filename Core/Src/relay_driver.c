@@ -81,6 +81,8 @@ RLY_STATUS rlyStatus[N_RLY];
 int32_t rlyTimer[N_RLY];
 static volatile uint8_t relay_manual_mode;
 static volatile uint16_t relay_manual_mask;
+/* Main: cambia solo per variazioni effettive del modo o del target manuale. */
+static uint32_t relay_manual_revision;
 static volatile uint16_t relay_target_mask;
 static volatile bool relay_initialized;
 static volatile uint16_t stable_mask;
@@ -92,6 +94,7 @@ void InitRelay(void)
 {
     relay_initialized = false;
     relay_manual_mode = 0;
+    relay_manual_revision = 0;
     relay_manual_mask = relay_target_mask = stable_mask = 0;
     for (unsigned i = 0; i < N_RLY; ++i)
     {
@@ -112,24 +115,60 @@ uint16_t Relay_GetOnMask(void)
 
 void Relay_ManualEnter(void)
 {
+    if (relay_manual_mode) return;
     uint32_t key = __get_PRIMASK();
     __disable_irq();
     relay_manual_mask = stable_mask;
     relay_manual_mode = 1;
     __set_PRIMASK(key);
+    ++relay_manual_revision;
 }
 
 void Relay_ManualExit(void)
 {
+    if (!relay_manual_mode) return;
     relay_manual_mode = 0;
+    ++relay_manual_revision;
 }
 
 void Relay_ManualToggle(uint8_t idx)
 {
-    if (idx < N_RLY)
+    if (relay_manual_mode && idx < N_RLY)
     {
         relay_manual_mask ^= (uint16_t)(1u << idx);
+        ++relay_manual_revision;
     }
+}
+
+bool Relay_ManualActive(void)
+{
+    return relay_manual_mode != 0;
+}
+
+uint32_t Relay_ManualRevision(void)
+{
+    return relay_manual_revision;
+}
+
+relay_manual_result_t Relay_ManualSetOutput(uint8_t idx, bool on)
+{
+    if (!relay_manual_mode || idx >= N_RLY) return RELAY_MANUAL_INVALID;
+    uint16_t bit = (uint16_t)(1u << idx);
+    relay_manual_result_t result = RELAY_MANUAL_OK;
+    uint32_t key = __get_PRIMASK();
+    __disable_irq();
+    if (!relay_initialized || rlyStatus[idx] == ST_UNKN) result = RELAY_MANUAL_UNAVAILABLE;
+    else if (on != ((relay_manual_mask & bit) != 0u))
+    {
+        if (phase[idx] >= 2u) result = RELAY_MANUAL_BUSY;
+        else
+        {
+            relay_manual_mask = on ? relay_manual_mask | bit : relay_manual_mask & (uint16_t)~bit;
+            ++relay_manual_revision;
+        }
+    }
+    __set_PRIMASK(key);
+    return result;
 }
 
 /* ISR TIM6: completa SEMPRE impulsi/guardie, anche con main bloccato.

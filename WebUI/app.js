@@ -23,6 +23,8 @@
     let needsMonitor = false;
     let polling = false;
     let saving = false;
+    let relayPending = null;
+    let relayMessageRevision = null;
 
     function element(tag, className, content)
     {
@@ -72,6 +74,94 @@
                 stateText(state, value, ledLabels[value]);
             }
         };
+    }
+
+    function relayCanCommand(status, index)
+    {
+        const { runtime, connection } = status;
+        if (connection !== "online" || runtime.relayManualMode === null ||
+            runtime.relayRevision === null || relayPending !== null)
+            return false;
+        if (index === 0 && runtime.relayManualMode) return true;
+        return runtime.relayEnableCommand === true &&
+            (index === 0 || (runtime.relayManualMode && runtime.relays[index - 1] !== null));
+    }
+
+    function relayTile(index)
+    {
+        const item = ledTile(`Relay ${index}`);
+        const button = element("button", "btn btn-sm theme-button relay-command");
+        button.type = "button";
+        button.disabled = true;
+        button.addEventListener("click", () => void commandRelay(index));
+        item.tile.append(button);
+        return {
+            tile: item.tile,
+            render(status)
+            {
+                const on = status.runtime.relays[index - 1];
+                item.render(bitState(on, status.connection === "offline"));
+                const action = on === null ? "ON / OFF" : on ? "Set OFF" : "Set ON";
+                write(button, relayPending === index ? "Working…" : action);
+                button.setAttribute("aria-label", `Relay ${index}: ${relayPending === index ? "Working" : action}`);
+                button.disabled = !relayCanCommand(status, index);
+            }
+        };
+    }
+
+    function renderRelayControls(status)
+    {
+        const { runtime, connection } = status;
+        const mode = byId("relay-mode");
+        const active = runtime.relayManualMode === true;
+        byId("relay-controls").dataset.manual = String(active);
+        byId("relay-warning").hidden = !active;
+        if (relayMessageRevision !== null && relayMessageRevision !== runtime.relayRevision)
+        {
+            write(byId("relay-message"), "");
+            relayMessageRevision = null;
+        }
+        write(mode, relayPending === 0 ? "Working…" : active ? "Exit manual mode" : "Enable manual");
+        mode.disabled = !relayCanCommand(status, 0);
+        let help = "";
+        if (connection !== "online" || runtime.relayManualMode === null) help = "Relay control status unavailable.";
+        else if (!runtime.relayEnableCommand && !active) help = "Relay enable command unavailable.";
+        if (active) help = [help, "Returning to automatic control can change outputs immediately."].filter(Boolean).join(" ");
+        const note = byId("relay-help");
+        write(note, help);
+        note.hidden = help === "";
+    }
+
+    async function commandRelay(index)
+    {
+        const status = adapter.readStatus();
+        if (!relayCanCommand(status, index)) return;
+        const { runtime } = status;
+        const on = index === 0 ? !runtime.relayManualMode : !runtime.relays[index - 1];
+        relayPending = index;
+        relayMessageRevision = null;
+        const message = byId("relay-message");
+        write(message, "");
+        render();
+        const { code, error, verified } = await adapter.commandRelay(index, on, runtime.relayRevision);
+        relayPending = null;
+        if (verified) relayMessageRevision = adapter.readStatus().runtime.relayRevision;
+        const errors = {
+            relay_not_manual: "Manual mode has ended. Check the current state.",
+            relay_state_changed: "The controls changed on the device. Review the current state.",
+            relay_in_progress: "The relay is completing a pulse or guard interval. Try again.",
+            relay_unavailable: "Relay command unavailable on the device."
+        };
+        const failures = {
+            0: "Connection lost during the command. Check the current state.",
+            200: "The command could not be confirmed. Check the current state.",
+            403: "Access to relay controls denied.",
+            503: "Device busy. Check the current state before retrying."
+        };
+        write(message, verified ? (index ? `Relay ${index} set to ${on ? "ON" : "OFF"}.` :
+            on ? "Manual mode enabled." : "Automatic control restored.") :
+            errors[error] ?? failures[code] ?? "The device rejected the relay command.");
+        render();
     }
 
     function ethernetTile(number)
@@ -166,6 +256,15 @@
                 tiles[0].tile.title = "SYS: relay enable command (watchdog retrigger). No hardware feedback.";
                 render = ({ runtime }) =>
                     tiles.forEach((item, index) => item.render(runtime.panel[indicators[index][0]]));
+            }
+            else if (kind === "relays" && page === "home")
+            {
+                tiles = Array.from({ length: 12 }, (_, index) => relayTile(index + 1));
+                render = status =>
+                {
+                    renderRelayControls(status);
+                    tiles.forEach(item => item.render(status));
+                };
             }
             else
             {
@@ -517,7 +616,7 @@
 
     async function poll()
     {
-        if (polling || saving || document.hidden) return;
+        if (polling || saving || relayPending !== null || document.hidden) return;
         polling = true;
         try
         {
@@ -546,6 +645,7 @@
         }
     }
 
+    byId("relay-mode").addEventListener("click", () => void commandRelay(0));
     byId("monitor-source").addEventListener("change", () =>
     {
         needsMonitor = true;

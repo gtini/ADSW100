@@ -82,6 +82,13 @@ const brand_info_t *Brand_Current(void);
 void RDM_GetDiagnostics(rdm_diagnostics_t *);
 uint16_t Relay_GetSource(uint8_t, const uint8_t **);
 uint16_t Relay_GetOnMask(void);
+bool Relay_ManualActive(void);
+uint32_t Relay_ManualRevision(void);
+void Relay_ManualEnter(void);
+void Relay_ManualExit(void);
+typedef enum { RELAY_MANUAL_OK, RELAY_MANUAL_INVALID, RELAY_MANUAL_UNAVAILABLE,
+               RELAY_MANUAL_BUSY } relay_manual_result_t;
+relay_manual_result_t Relay_ManualSetOutput(uint8_t, bool);
 void LAN9303_ReadPortDiagnostics(LAN9303_PortDiagnostics [2]);
 void LAN9303_DiagnosticsService(void);
 """
@@ -100,6 +107,9 @@ struct netif gnetif;
 static uint32_t tick;
 static unsigned brand, commits, applies;
 static bool save_error, panel_busy, rdm_pending, mdio_error, save_busy;
+static bool manual, pulse_busy, watchdog_active = true;
+static uint16_t relay_mask = 0x555;
+static uint32_t relay_revision;
 volatile bool ee_nfc_bus_reserved;
 uint8_t active_proto = 1, dmx_port_mode, dmx_mode = 3, rlyStatus[N_RLY];
 uint16_t dmx_address = 1, dmx_timeout = 3, artnet_universe, sacn_universe = 1;
@@ -126,7 +136,7 @@ HAL_StatusTypeDef EE_SaveConfigCandidate(const uint32_t *candidate, uint32_t mas
 }
 bool DMX512_BusBusy(void) { return false; }
 bool UI_ConfigActive(void) { return panel_busy; }
-bool Relay_EnableCommandActive(void) { return true; }
+bool Relay_EnableCommandActive(void) { return watchdog_active; }
 void EE_FormatCandidateDiagnostics(char *out, size_t capacity)
 {
     snprintf(out, capacity, "stage=fixture verify=%d", save_error ? 0 : save_busy ? -1 : 1);
@@ -146,7 +156,24 @@ void RDM_GetDiagnostics(rdm_diagnostics_t *rdm)
     *rdm = (rdm_diagnostics_t){ .uid={0x17,0xFA,0,0,0,1}, .enabled=true, .valid=9, .late=2, .malformed=1 };
 }
 uint16_t Relay_GetSource(uint8_t src, const uint8_t **view) { *view = frames[src]; return lengths[src]; }
-uint16_t Relay_GetOnMask(void) { return 0x555; }
+uint16_t Relay_GetOnMask(void) { return relay_mask; }
+bool Relay_ManualActive(void) { return manual; }
+uint32_t Relay_ManualRevision(void) { return relay_revision; }
+void Relay_ManualEnter(void) { assert(!manual); manual = true; ++relay_revision; }
+void Relay_ManualExit(void) { assert(manual); manual = false; ++relay_revision; }
+relay_manual_result_t Relay_ManualSetOutput(uint8_t i, bool on)
+{
+    assert(manual && i < N_RLY);
+    if (rlyStatus[i] == ST_UNKN) return RELAY_MANUAL_UNAVAILABLE;
+    uint16_t bit = 1u << i;
+    if (((relay_mask & bit) != 0u) != on)
+    {
+        if (pulse_busy) return RELAY_MANUAL_BUSY;
+        relay_mask ^= bit;
+        ++relay_revision;
+    }
+    return RELAY_MANUAL_OK;
+}
 uint8_t GPIO_DigitalInputsActiveMask(void) { return 9; }
 void LAN9303_DiagnosticsService(void) {}
 void LAN9303_ReadPortDiagnostics(LAN9303_PortDiagnostics ports[2])
@@ -256,6 +283,87 @@ static void Post(const char *path, const char *body, const char *extra, bool fra
     Start(input, fragmented ? (unsigned)head + 3u : 0u);
 }
 
+static void TestRelays(void)
+{
+    const char *mode = "/api/relay/manual", *output = "/api/relay/output";
+    const char *enable = "{\"enabled\":true,\"revision\":0}";
+    unsigned saved_commits = commits;
+    uint32_t cfg_before[CFG_PARAMETER_COUNT];
+    memcpy(cfg_before, cfg, sizeof cfg_before);
+    Get("/api/status.json", 200, "\"relayManualMode\":false,\"relayRevision\":0");
+    Post(mode, enable, "Sec-Fetch-Site: cross-site\r\n", false); Result(400, "invalid_request");
+    Get(mode, 404, "not_found");
+    Post(output, "{\"index\":1,\"on\":true,\"revision\":0}", "", true);
+    Result(409, "relay_not_manual");
+    panel_busy = true;
+    Post(mode, enable, "", false); Result(503, "busy");
+    panel_busy = false;
+    watchdog_active = false;
+    Post(mode, enable, "", false); Result(503, "relay_unavailable");
+    watchdog_active = true;
+
+    Post(mode, enable, "", true);
+    assert(!manual && !completed); /* La callback ha solo accodato. */
+    struct tcp_pcb *first = client;
+    Post(mode, enable, "", false); /* Secondo client su un altro PCB. */
+    Pump(false, 40);
+    assert(completed && strstr(received, "503 Service Unavailable") && !manual);
+    client = first; completed = false; received_size = 0; received[0] = 0;
+    Result(200, "\"accepted\":true");
+    assert(manual && relay_revision == 1);
+    Post(mode, enable, "", false); Result(200, "\"accepted\":true");
+    assert(relay_revision == 1);
+
+    const char *invalid[] = {
+        "{\"index\":0,\"on\":true,\"revision\":1}", "{\"index\":13,\"on\":true,\"revision\":1}",
+        "{\"index\":1,\"on\":1,\"revision\":1}", "{\"index\":1,\"on\":true}",
+        "{\"index\":1,\"on\":true,\"revision\":1,\"on\":false}",
+        "{\"index\":01,\"on\":true,\"revision\":1}", "{\"index\":1,\"on\":true,\"revision\":4294967296}",
+        "{\"index\":1,\"on\":true,\"revision\":1}{}", "{\"index\":1,\"on\":true,\"revision\":1,\"all\":true}"
+    };
+    for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i)
+    {
+        Post(output, invalid[i], "", false); Result(400, "invalid_request");
+    }
+    char big[98]; memset(big, ' ', 97); big[97] = 0;
+    Post(output, big, "", false); Result(413, "payload_too_large");
+    Post(output, "{\"index\":12,\"on\":true,\"revision\":1}", "", false);
+    Result(503, "relay_unavailable");
+    rlyStatus[11] = 1;
+    pulse_busy = true;
+    Post(output, "{\"index\":2,\"on\":true,\"revision\":1}", "", false);
+    Result(409, "relay_in_progress");
+    pulse_busy = false;
+    char body[96];
+    for (unsigned i = 1; i <= N_RLY; ++i)
+    {
+        for (unsigned on = 0; on <= 1; ++on)
+        {
+            snprintf(body, sizeof body, "{\"index\":%u,\"on\":%s,\"revision\":%lu}",
+                     i, on ? "true" : "false", (unsigned long)relay_revision);
+            Post(output, body, "", false); Result(200, "\"accepted\":true");
+            assert(((relay_mask >> (i - 1)) & 1u) == on);
+            uint32_t revision = relay_revision;
+            Post(output, body, "", false); Result(200, "\"accepted\":true");
+            assert(relay_revision == revision);
+        }
+    }
+    assert(relay_mask == 0xfff);
+    Get("/api/status.json", 200, "\"relays\":[true,true,true,true,true,true,true,true,true,true,true,true]");
+    Post(output, "{\"index\":1,\"on\":false,\"revision\":1}", "", true);
+    Result(409, "relay_state_changed");
+    snprintf(body, sizeof body, "{\"index\":1,\"on\":false,\"revision\":%lu}", (unsigned long)relay_revision);
+    Post(output, body, "", false);
+    Relay_ManualExit(); /* Pannello locale prima dell'esecuzione main. */
+    Result(409, "relay_not_manual");
+    Relay_ManualEnter();
+    snprintf(body, sizeof body, "{\"enabled\":false,\"revision\":%lu}", (unsigned long)relay_revision);
+    watchdog_active = false; /* Deve essere comunque possibile uscire dal manuale. */
+    Post(mode, body, "", true); Result(200, "\"accepted\":true");
+    assert(!manual && commits == saved_commits && !memcmp(cfg, cfg_before, sizeof cfg));
+    puts("WEB_RELAY: nessuna chiave locale, 12 uscite, framing, duplicati, due TCP, pannello e zero EEPROM PASS");
+}
+
 int main(void)
 {
     lwip_init();
@@ -363,6 +471,7 @@ int main(void)
     WebServer_FormatDiagnostics(diagnostic, sizeof diagnostic);
     assert(strstr(diagnostic,"http=503") && strstr(diagnostic,"source=0") && cfg[CFG_SOURCE_MODE]==3);
     printf("WEB_HTTP: ROM, status, config, monitor, POST, framing, BUSY, EEPROM e cambio IP PASS\n");
+    TestRelays();
 }
 """
 

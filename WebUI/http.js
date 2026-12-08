@@ -97,6 +97,8 @@ window.ADSWData = (() =>
         let monitor = null;
         let monitorSource = null;
         let configGeneration = 0;
+        let statusRequest = 0;
+        let statusApplied = 0;
 
         function normalizeStatus(data, connection)
         {
@@ -132,6 +134,9 @@ window.ADSWData = (() =>
                     portMode: choice(runtime?.portMode, Object.keys(portNames)),
                     dmxAddress: integer(runtime?.dmxAddress, 1, 512) ? runtime.dmxAddress : null,
                     activeSource: choice(runtime?.activeSource, modes),
+                    relayManualMode: nullableBoolean(runtime?.relayManualMode),
+                    relayRevision: uint32(runtime?.relayRevision) ? runtime.relayRevision : null,
+                    relayEnableCommand: nullableBoolean(runtime?.relayEnableCommand),
                     panel, ethernet,
                     relays: range(12, index => nullableBoolean(runtime?.relays?.[index])),
                     inputs: range(4, index => nullableBoolean(runtime?.inputs?.[index])),
@@ -150,14 +155,14 @@ window.ADSWData = (() =>
             };
         }
 
-        async function json(path, options)
+        async function json(path, options, readError = false)
         {
             const controller = new AbortController();
             const timer = setTimeout(() => controller.abort(), 4000);
             try
             {
                 const response = await request(path, { cache: "no-store", redirect: "error", signal: controller.signal, ...options });
-                if (!response.ok) return { code: response.status };
+                if (!response.ok && !readError) return { code: response.status };
                 try { return { data: await response.json(), code: response.status }; }
                 catch { return { code: controller.signal.aborted ? 0 : response.status }; }
             }
@@ -165,18 +170,46 @@ window.ADSWData = (() =>
             finally { clearTimeout(timer); }
         }
 
+        async function pollStatus()
+        {
+            const seq = ++statusRequest;
+            const { data, code } = await json("/api/status.json");
+            if (seq < statusApplied) return status;
+            statusApplied = seq;
+            const online = data && typeof data === "object" &&
+                ("runtime" in data || "device" in data || "diagnostics" in data);
+            status = normalizeStatus(online ? data : null, online ? "online" : code === 0 ? "offline" : "unavailable");
+            return status;
+        }
+
+        async function commandRelay(index, on, revision)
+        {
+            const mode = index === 0;
+            if ((!mode && !integer(index, 1, 12)) || typeof on !== "boolean" ||
+                !uint32(revision))
+                return { code: 400, verified: false };
+            const body = mode ? { enabled: on, revision } : { index, on, revision };
+            const { data, code } = await json(mode ? "/api/relay/manual" : "/api/relay/output", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+            }, true);
+            // Conferma con una nuova lettura, anche se la risposta POST è andata persa.
+            const current = await pollStatus();
+            const { runtime } = current;
+            const matches = mode ? runtime.relayManualMode === on :
+                runtime.relayManualMode === true && runtime.relays[index - 1] === on;
+            return { code, error: data?.error,
+                verified: code === 200 && data?.accepted === true && current.connection === "online" && matches };
+        }
+
         return {
             readStatus: () => status,
             readConfig: group => config[group] ?? null,
             readMonitor: source => source === monitorSource && monitor ? monitor :
                 normalizeFrame(null, status.connection === "offline" ? "offline" : "unknown"),
-            async pollStatus()
-            {
-                const { data, code } = await json("/api/status.json");
-                const online = data && typeof data === "object" &&
-                    ("runtime" in data || "device" in data || "diagnostics" in data);
-                status = normalizeStatus(online ? data : null, online ? "online" : code === 0 ? "offline" : "unavailable");
-            },
+            pollStatus,
+            commandRelay,
             async pollConfig()
             {
                 const generation = configGeneration;

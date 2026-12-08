@@ -397,3 +397,9 @@ Codice generato effettivamente a 480 MHz e correzioni applicative presenti. Veri
 
 - [x] Audit di sorgenti, `.ioc`, linker e middleware contro le baseline Git.
 - [ ] Alla prossima rigenerazione, confrontare l'output in copia isolata e verificare linker, patch HTTP, MPU/cache, IRQ I2C1 e mapping ingressi secondo [l'audit CubeMX](CUBEMX_AUDIT.md).
+
+## Controllo manuale delle uscite dalla HOME
+
+- [x] Integrare le 12 uscite con il modo manuale condiviso con LCD, conferma tramite snapshot e accesso Web gestito dall'installazione.
+- [x] Verificare richieste simultanee, transizioni, OFF Time, reset logico, test host/JavaScript e build ARM Debug e Release.
+- [ ] Sul banco verificare contatti, impulsi, guardie e ritorno automatico con e senza sorgente.

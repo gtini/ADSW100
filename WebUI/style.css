@@ -281,6 +281,22 @@ body
     padding: .65rem .2rem;
 }
 
+#relay-controls[data-manual="true"]
+{
+    border-color: #e58425;
+    background: linear-gradient(rgba(242, 130, 36, .17), rgba(242, 130, 36, .17)), var(--surface);
+}
+.relay-actions { display: grid; justify-items: end; gap: .35rem; margin-inline-start: auto; }
+.relay-warning { color: #854000; font-size: .79rem; }
+[data-bs-theme="dark"] .relay-warning { color: #ffba78; }
+#relay-controls[data-manual="true"] #relay-mode { background: #ff9a37; color: #271400; border-color: #c46711; }
+#relay-controls[data-manual="true"] #relay-mode:not(:disabled):hover { background: #ffb364; }
+#relay-help { margin: 0 0 .65rem; font-size: .875rem; }
+.relay-footer .panel-note { margin: 0; font-size: .875rem; }
+.relay-command { padding: .22rem .4rem; max-width: 100%; }
+.relay-footer { display: flex; flex-wrap: wrap; gap: .45rem .75rem; align-items: center; margin-top: .55rem; }
+.relay-footer .metric-label { margin-inline-start: auto; }
+
 .tile-label { color: var(--bs-body-color); font-size: .875rem; font-weight: 650; }
 .state-text { color: var(--muted); font-size: .875rem; }
 .status-led

@@ -1,6 +1,6 @@
 # Contratto HTTP ADSW100
 
-Le cinque rotte sono implementate nel firmware ADSW100 tramite lwIP HTTPD NO_SYS su TCP 80. Il frontend e le API usano la stessa origine. I payload di esempio qui sotto illustrano il formato, mentre sul dispositivo le risposte sono popolate dal firmware.
+Le rotte sono implementate nel firmware ADSW100 tramite lwIP HTTPD NO_SYS su TCP 80. Il frontend e le API usano la stessa origine. I payload di esempio qui sotto illustrano il formato, mentre sul dispositivo le risposte sono popolate dal firmware.
 
 | Metodo e percorso | Contenuto |
 | --- | --- |
@@ -9,6 +9,8 @@ Le cinque rotte sono implementate nel firmware ADSW100 tramite lwIP HTTPD NO_SYS
 | GET `/api/monitor.json?source=active` | Snapshot frame e sorgente. Valori ammessi per source: `active`, `dmx`, `artnet`, `sacn`. |
 | POST `/api/config/dmx` | Patch JSON a `configuration`, inclusi i parametri condivisi Art-Net e sACN. |
 | POST `/api/config/network` | Patch JSON a `network`. |
+| POST `/api/relay/manual` | Imposta il modo globale con `{"enabled":true,"revision":0}`. |
+| POST `/api/relay/output` | Imposta un'uscita con `{"index":1,"on":true,"revision":1}`. |
 
 L’adapter `http.js` interroga la stessa origine, con timeout di 4 secondi. Lo stato viene aggiornato ogni 1,5 secondi a scheda visibile. Il Monitor si aggiorna nella sua vista quando Live update è attivo, con un nuovo campione al cambio sorgente. La configurazione operativa condivisa è letta all’avvio e riaggiornata aprendo i form. Durante un commit Web, la RAM visibile resta quella precedente fino al read-back. Un errore HTTP, incluso 404, produce dati non disponibili. Un errore di trasporto produce stato offline. I POST sono espliciti e la UI mostra il salvataggio solo dopo `200` con il gruppo canonico. Non ripete automaticamente un POST se la connessione si interrompe.
 
@@ -27,6 +29,7 @@ Esempio illustrativo di `status.json`. I valori seguenti sono esempi di payload 
   "runtime": {
     "portMode": "in", "dmxAddress": 1, "activeSource": "dmx",
     "relayEnableCommand": true,
+    "relayManualMode": true, "relayRevision": 1,
     "panel": { "dmx": "blink", "net": "unknown" },
     "relays": [true, false, true, false, false, true, false, true, false, true, false, false],
     "inputs": [true, false, true, false],
@@ -78,7 +81,27 @@ Formato di `config.json`. Ogni POST contiene solo i campi modificati del gruppo 
 - `autoPriority` da 0 a 5, ordine identico a `s_prio_tbl` in `relay_driver.c`. `artnetUniverse` 0–32767, `sacnUniverse` 1–63999, `sacnMinPriority` 0–200, `sacnTransport` multicast/unicast, `relayOffTime` 0–30 secondi. Il ritardo riguarda il rilascio automatico. I campi non applicabili alla modalità scelta restano conservati nella configurazione.
 - IPv4 in decimale puntato nel JSON. La UI converte anche un prefisso statico da 1 a 31 in maschera. `CFG_ValidateValue` accetta maschere contigue anche ai due estremi, che il controllo operativo `Net_IsValidMask` segnala come non validi in statico. La UI applica l'intersezione per il salvataggio statico.
 - Esito POST. `200` con `{ "configuration": {...} }` o `{ "network": {...} }` dopo scrittura e read-back EEPROM e pubblicazione della configurazione in RAM. `400` (`invalid_request`) per framing, tipo o valori non validi, `413` (`payload_too_large`) per body oltre 384 byte, `503` (`busy`) se la coda o i servizi prioritari sono occupati e `500` (`eeprom_error`) su errore di persistenza. Il passaggio all’indirizzo nuovo è differito di 500 ms per dare tempo al client di ricevere la risposta. Alla riconnessione rileggere `config.json`; il cambio di indirizzo può interrompere la connessione corrente.
-- L'integrazione deve validare l'intera patch prima di applicarla tramite CFG e il salvataggio autorizzato, usando la stessa configurazione di pannello e RDM. Gli endpoint non includono provisioning brand/menu code, replay RDM, override DMX, reset o update.
+- L'integrazione valida l'intera patch prima di applicarla tramite CFG e il salvataggio autorizzato, usando la stessa configurazione di pannello e RDM. Gli endpoint di configurazione non includono provisioning brand/menu code, replay RDM, reset o update.
+
+## Controllo manuale relè
+
+I due POST richiedono `Content-Type: application/json` e un singolo `Content-Length`. Il body è un oggetto di al massimo 96 byte, con i soli campi dell'esempio. `enabled` e `on` sono booleani JSON, `index` va da 1 a 12 e `revision` è il valore uint32 di `runtime.relayRevision` letto da `/api/status.json`.
+
+La revisione cambia quando il Web o il pannello cambiano il modo o un target manuale. Un comando con revisione superata non modifica uno stato più recente. Una richiesta ripetuta il cui target coincide già ha esito idempotente. Il firmware esegue al massimo un POST per volta nella coda esistente. `runtime.relayManualMode` indica il modo effettivo.
+
+| HTTP | Esito |
+| --- | --- |
+| 200 | `{"accepted":true}` dopo elaborazione nel main. La UI rilegge lo snapshot prima di confermare. Gli stati sono comandi logici e il circuito non ha feedback dei contatti. |
+| 400 / 413 | `invalid_request` per schema, indice, revisione o framing non validi, `payload_too_large` oltre 96 byte. |
+| 409 | `relay_state_changed` per un cambio concorrente, `relay_not_manual` se l'uscita è in automatico, `relay_in_progress` se una richiesta invertirebbe il target durante l'impulso o la guardia. |
+| 503 | `busy` per POST concorrente o LCD fuori dalla HOME al momento dell'attivazione, `relay_unavailable` per comando RELAY_EN inattivo o uscita ancora sconosciuta. L'uscita dal manuale resta possibile anche con RELAY_EN inattivo. |
+| 500 | `relay_error` se il driver rifiuta l'operazione nonostante i controlli applicativi. |
+
+Lo stato manuale è condiviso con l'LCD. Il pannello segue ingresso e uscita remoti dalla HOME o dalla pagina manuale. Rotazione e click breve selezionano e cambiano il singolo relè, il click lungo torna in automatico. Il driver congela il target manuale dallo stato stabile all'ingresso. Il target automatico continua a seguire DMX, Art-Net o sACN e viene ripreso all'uscita. Impulsi in corso, guardie e OFF Time automatico continuano nel driver esistente. Refresh, chiusura del browser e perdita di rete lasciano il modo corrente. Il reset riporta il firmware in automatico con la procedura di avvio già esistente.
+
+### Autorizzazione di accesso
+
+La protezione è affidata al controllo di accesso dell'installazione. Il firmware ADSW100 espone HTTP su TCP 80 senza autenticazione o TLS. Le autorizzazioni devono coprire sia la pagina sia `POST /api/relay/manual` e `POST /api/relay/output`. Se l'accesso passa da un gateway, limitare la raggiungibilità diretta di TCP 80 al gateway stesso. `Content-Type` e il controllo di origine browser esistente servono alla validazione HTTP.
 
 ## Monitor
 

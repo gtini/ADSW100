@@ -45,6 +45,17 @@ bool Relay_EnableCommandActive(void);
 void     Relay_ManualEnter(void);         // abilita override manuale dagli stati attuali
 void     Relay_ManualExit(void);          // disabilita override manuale
 void     Relay_ManualToggle(uint8_t idx); // idx = 0..N_RLY-1, toggle ON/OFF
+bool     Relay_ManualActive(void);
+uint32_t Relay_ManualRevision(void);
+typedef enum
+{
+    RELAY_MANUAL_OK,
+    RELAY_MANUAL_INVALID,
+    RELAY_MANUAL_UNAVAILABLE,
+    RELAY_MANUAL_BUSY
+} relay_manual_result_t;
+/* Main, non bloccante. Imposta il target logico (indice 0..11). TIM6 pilota le bobine. */
+relay_manual_result_t Relay_ManualSetOutput(uint8_t idx, bool on);
 /* Main: vista in sola lettura valida fino al prossimo task ricezione, 0..512 byte. */
 uint16_t Relay_GetSource(uint8_t proto, const uint8_t **data);
 uint16_t Relay_GetOnMask(void);           // bit i = 1 se relè i è ON

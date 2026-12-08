@@ -265,6 +265,7 @@ RELAY = r'''
 volatile uint8_t dmxRxBuffer[512];volatile int16_t dmxRxCount=512;volatile _DMX_FLAGS dmxFlags;
 uint16_t ArtNet_GetSlotsView(uint16_t u,const uint8_t **p) { (void)u;*p=NULL;return 0; }
 uint16_t sACN_GetSlotsView(uint16_t u,const uint8_t **p) { (void)u;*p=NULL;return 0; }
+static void relay_tick(uint32_t now) { tick=now; Relay_PulseService1ms(); }
 int main(void) {
  InitRelay();dmx_timeout=1000;dmxRxBuffer[0]=255;RelayTask();Relay_PulseService1ms();assert(coils&1);
  tick=10;Relay_ManualEnter();dmx_address=512;RelayTask();tick=39;Relay_PulseService1ms();assert(coils&1);
@@ -278,7 +279,40 @@ int main(void) {
  tick=2250;Relay_PulseService1ms();assert(coils==0);
  /* Impulso oltre wrap tick. */
  InitRelay();Relay_ManualEnter();Relay_ManualToggle(0);tick=UINT32_MAX-10;Relay_PulseService1ms();assert(coils&1);
- tick=29;Relay_PulseService1ms();assert((coils&1)==0);return 0;
+ tick=29;Relay_PulseService1ms();assert((coils&1)==0);
+ /* Tutte le uscite, setup noto dopo il boot e richieste ripetute. */
+ InitRelay();off_timeout_s=0;dmx_timeout=0;dmx_address=1;RelayTask();
+ assert(!Relay_ManualActive() && Relay_ManualRevision()==0);
+ assert(Relay_ManualSetOutput(0,true)==RELAY_MANUAL_INVALID);
+ Relay_ManualEnter();assert(Relay_ManualSetOutput(0,true)==RELAY_MANUAL_UNAVAILABLE);
+ relay_tick(0);relay_tick(40);relay_tick(70);assert(coils==0 && Relay_GetOnMask()==0);
+ Relay_ManualEnter();assert(Relay_ManualRevision()==1);
+ assert(Relay_ManualSetOutput(N_RLY,true)==RELAY_MANUAL_INVALID);
+ for (unsigned i=0;i<N_RLY;i++) {
+  uint32_t t=71+140*i;
+  uint16_t bit=1u<<i;
+  assert(Relay_ManualSetOutput(i,true)==RELAY_MANUAL_OK && Relay_GetOnMask()==bit);
+  uint32_t rev=Relay_ManualRevision();
+  assert(Relay_ManualSetOutput(i,true)==RELAY_MANUAL_OK && Relay_ManualRevision()==rev);
+  relay_tick(t);assert(coils==RLY_ON_PIN[i]);
+  assert(Relay_ManualSetOutput(i,false)==RELAY_MANUAL_BUSY);
+  relay_tick(t+39);assert(coils==RLY_ON_PIN[i]);
+  relay_tick(t+40);assert(coils==0 && rlyStatus[i]==ST_ON);
+  relay_tick(t+69);assert(Relay_ManualSetOutput(i,false)==RELAY_MANUAL_BUSY);
+  relay_tick(t+70);assert(Relay_ManualSetOutput(i,false)==RELAY_MANUAL_OK && Relay_GetOnMask()==0);
+  relay_tick(t+70);assert(coils==RLY_OFF_PIN[i]);relay_tick(t+110);
+  assert(coils==0 && rlyStatus[i]==ST_OFF);relay_tick(t+139);
+ }
+ /* In manuale le sorgenti cambiano il target automatico, non le bobine.
+    All'uscita viene ripreso il frame più recente. */
+ dmx_timeout=1000;dmxRxBuffer[0]=255;RelayTask();relay_tick(2000);assert(coils==0);
+ Relay_ManualExit();relay_tick(2001);assert(coils==RLY_ON_PIN[0]);
+ relay_tick(2041);relay_tick(2071);assert(Relay_GetOnMask()==1);
+ Relay_ManualEnter();assert(Relay_GetOnMask()==1);
+ dmx_timeout=0;RelayTask();relay_tick(2072);assert(coils==0 && Relay_GetOnMask()==1);
+ Relay_ManualExit();relay_tick(2073);assert(coils==RLY_OFF_PIN[0]);
+ InitRelay();assert(!Relay_ManualActive() && Relay_ManualRevision()==0 && coils==0);
+ return 0;
 }
 '''
 CFG = r'''
@@ -493,25 +527,46 @@ int main(void) {
  s_dmx_sel=1;handle_page_dmx_event(EVT_BTN_SHORT);handle_page_dmx_event(EVT_ENC_RIGHT);handle_page_dmx_event(EVT_BTN_SHORT);
  assert(dmx_port_mode==2);s_dmx_sel=2;handle_page_dmx_event(EVT_BTN_SHORT);handle_page_dmx_event(EVT_ENC_RIGHT);handle_page_dmx_event(EVT_BTN_SHORT);
  assert(sacn_universe==2 && artnet_universe==3 && EE_LoadConfig()==HAL_OK && dmx_port_mode==2);
+ /* Il pannello segue ingresso/uscita Web e può cambiare target o uscire. */
+ g_ui.state=UI_HOME;Relay_ManualEnter();assert(SyncManualPage() && g_ui.state==UI_PAGE_MANUAL);
+ handle_page_manual_event(EVT_ENC_RIGHT);handle_page_manual_event(EVT_BTN_SHORT);
+ assert(s_manual_sel==1 && Relay_GetOnMask()==2);
+ handle_page_manual_event(EVT_BTN_LONG);assert(g_ui.state==UI_HOME && !Relay_ManualActive());
+ Relay_ManualEnter();assert(SyncManualPage());Relay_ManualExit();
+ assert(SyncManualPage() && g_ui.state==UI_HOME);
+ g_ui.state=UI_PAGE_MANUAL_CONFIRM;s_manual_confirm_sel=1;
+ handle_page_manual_confirm_event(EVT_BTN_SHORT);
+ assert(Relay_ManualActive() && g_ui.state==UI_PAGE_MANUAL);
+ handle_page_manual_event(EVT_BTN_LONG);assert(!Relay_ManualActive());
  return 0;
 }
 """
 
 def ui_functions():
-    """Compila le tre funzioni reali isolate con mock, senza riscriverne la logica."""
+    """Compila le funzioni reali isolate con mock."""
     source = (ROOT/'Core/Src/user_interface.c').read_text()
     text = r"""
 #include "user_interface.h"
 static struct { ui_state_t state;bool editing,force_redraw;uint8_t sel; } g_ui;
 static uint8_t s_unlock_pos,s_unlock_digits[4],s_sys_sel,s_dmx_sel;
+static uint8_t s_manual_sel,s_manual_confirm_sel;
 static uint32_t s_dmx_edit_value;
 static void LCD_DrawToast(const char *s) {(void)s;}
 static void LCD_EditMarker(uint8_t r,bool e) {(void)r;(void)e;}
 static void HardFactoryReset(bool preserve) {assert(preserve);}
+static bool manual_active;
+static uint16_t manual_mask;
+bool Relay_ManualActive(void) {return manual_active;}
+uint16_t Relay_GetOnMask(void) {return manual_mask;}
+void Relay_ManualEnter(void) {manual_active=true;manual_mask=0;}
+void Relay_ManualExit(void) {manual_active=false;}
+void Relay_ManualToggle(uint8_t index) {manual_mask^=1u<<index;}
 """
     for signature in ['static void UI_RequestMenu(void)', 'static void handle_page_unlock_event(ui_event_t ev)',
                       'static void handle_page_sys_event(ui_event_t ev)', 'static cfg_parameter_t UI_DmxParameter(void)',
-                      'static void handle_page_dmx_event(ui_event_t ev)']:
+                      'static void handle_page_dmx_event(ui_event_t ev)', 'static bool SyncManualPage(void)',
+                      'static void handle_page_manual_confirm_event(ui_event_t ev)',
+                      'static void handle_page_manual_event(ui_event_t ev)']:
         start = source.index(signature)
         end = source.index('{', start)
         depth = 1

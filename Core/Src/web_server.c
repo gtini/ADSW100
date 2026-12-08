@@ -9,13 +9,14 @@
 #include <stdarg.h>
 
 #define WEB_BODY_MAX 384u
+#define WEB_RELAY_BODY_MAX 96u
 #define WEB_RESPONSE_MAX 2432u
 #define WEB_RESPONSE_SLOTS MEMP_NUM_PARALLEL_HTTPD_CONNS
 
 extern struct netif gnetif;
 
 typedef enum { NUMBER, BOOLEAN, ADDRESS, PORT, SOURCE, TRANSPORT } field_type_t;
-typedef enum { DMX_CONFIG, NET_CONFIG, ALL_CONFIG } config_group_t;
+typedef enum { DMX_CONFIG, NET_CONFIG, ALL_CONFIG, RELAY_MODE, RELAY_OUTPUT } config_group_t;
 typedef struct
 {
     const char *name;
@@ -59,8 +60,11 @@ static struct
     void *connection;
     uint32_t candidate[CFG_PARAMETER_COUNT];
     uint32_t requested_at, mask;
+    uint32_t relay_revision;
     uint16_t length, expected;
     uint8_t phase;
+    uint8_t relay_index;
+    bool relay_on;
     config_group_t group;
     char body[WEB_BODY_MAX + 1u];
 } post;
@@ -205,8 +209,10 @@ static void Status(json_writer_t *out)
     else Append(out, "null");
     Append(out, ",\"dmxAddress\":%u,\"activeSource\":", dmx_address);
     SourceName(out, ActiveSource());
-    Append(out, ",\"relayEnableCommand\":%s,\"panel\":{\"dmx\":\"%s\",\"net\":\"%s\"},\"relays\":[",
-           Bool(Relay_EnableCommandActive()), dmx_timeout ? "blink" : "off", NET_LED_State());
+    Append(out, ",\"relayEnableCommand\":%s,\"relayManualMode\":%s,\"relayRevision\":%lu,"
+           "\"panel\":{\"dmx\":\"%s\",\"net\":\"%s\"},\"relays\":[",
+           Bool(Relay_EnableCommandActive()), Bool(Relay_ManualActive()), (unsigned long)Relay_ManualRevision(),
+           dmx_timeout ? "blink" : "off", NET_LED_State());
     uint16_t unknown = 0;
     uint32_t irq = __get_PRIMASK();
     __disable_irq();
@@ -286,6 +292,12 @@ static const char unsupported[] = WEB_ERROR("501 Not Implemented", "unsupported_
 static const char busy[] = WEB_ERROR("503 Service Unavailable", "busy");
 static const char eeprom_error[] = WEB_ERROR("500 Internal Server Error", "eeprom_error");
 static const char format_error[] = WEB_ERROR("500 Internal Server Error", "response_error");
+static const char relay_stale[] = WEB_ERROR("409 Conflict", "relay_state_changed");
+static const char relay_automatic[] = WEB_ERROR("409 Conflict", "relay_not_manual");
+static const char relay_pulse[] = WEB_ERROR("409 Conflict", "relay_in_progress");
+static const char relay_unavailable[] = WEB_ERROR("503 Service Unavailable", "relay_unavailable");
+static const char relay_error[] = WEB_ERROR("500 Internal Server Error", "relay_error");
+static const char relay_accepted[] = "HTTP/1.0 200 OK\r\n" WEB_JSON_HEADER "\r\n{\"accepted\":true}";
 
 static int File(struct fs_file *file, const char *data, response_slot_t *slot)
 {
@@ -305,6 +317,12 @@ int fs_open_custom(struct fs_file *file, const char *uri)
     if (!strcmp(uri, "/501.html")) return File(file, unsupported, NULL);
     if (!strcmp(uri, "/503.json")) return File(file, busy, NULL);
     if (!strcmp(uri, "/500.json")) return File(file, eeprom_error, NULL);
+    if (!strcmp(uri, "/relay-ack.json")) return File(file, relay_accepted, NULL);
+    if (!strcmp(uri, "/relay-409.json")) return File(file, relay_stale, NULL);
+    if (!strcmp(uri, "/relay-auto.json")) return File(file, relay_automatic, NULL);
+    if (!strcmp(uri, "/relay-pulse.json")) return File(file, relay_pulse, NULL);
+    if (!strcmp(uri, "/relay-503.json")) return File(file, relay_unavailable, NULL);
+    if (!strcmp(uri, "/relay-500.json")) return File(file, relay_error, NULL);
     bool status = !strcmp(uri, "/api/status.json");
     int group = !strcmp(uri, "/api/config.json") ? ALL_CONFIG : -1;
     int source = -1;
@@ -517,6 +535,42 @@ static bool ParsePatch(const char *p, config_group_t group, uint32_t values[], u
     return true;
 }
 
+static bool ParseRelay(const char *p, config_group_t group)
+{
+    unsigned seen = 0u;
+    if (!Delimiter(&p, '{')) return false;
+    do
+    {
+        const char *key;
+        size_t length;
+        uint32_t value;
+        if (!Token(&p, &key, &length) || !Delimiter(&p, ':')) return false;
+        if (length == 8u && !memcmp(key, "revision", 8u))
+        {
+            if ((seen & 1u) || !Value(&p, NUMBER, &post.relay_revision)) return false;
+            seen |= 1u;
+        }
+        else if ((group == RELAY_MODE && length == 7u && !memcmp(key, "enabled", 7u)) ||
+                 (group == RELAY_OUTPUT && length == 2u && !memcmp(key, "on", 2u)))
+        {
+            if ((seen & 2u) || !Value(&p, BOOLEAN, &value)) return false;
+            post.relay_on = value != 0u;
+            seen |= 2u;
+        }
+        else if (group == RELAY_OUTPUT && length == 5u && !memcmp(key, "index", 5u))
+        {
+            if ((seen & 4u) || !Value(&p, NUMBER, &value) || value < 1u || value > N_RLY)
+                return false;
+            post.relay_index = (uint8_t)(value - 1u);
+            seen |= 4u;
+        }
+        else return false;
+    } while (Delimiter(&p, ','));
+    if (!Delimiter(&p, '}')) return false;
+    Space(&p);
+    return !*p && seen == (group == RELAY_MODE ? 3u : 7u);
+}
+
 static void Uri(char *out, u16_t capacity, const char *uri)
 {
     if (capacity) snprintf(out, capacity, "%s", uri);
@@ -532,14 +586,17 @@ err_t httpd_post_begin(void *connection, const char *uri, const char *headers,
     config_group_t group;
     if (!strcmp(uri, "/api/config/dmx")) group = DMX_CONFIG;
     else if (!strcmp(uri, "/api/config/network")) group = NET_CONFIG;
+    else if (!strcmp(uri, "/api/relay/manual")) group = RELAY_MODE;
+    else if (!strcmp(uri, "/api/relay/output")) group = RELAY_OUTPUT;
     else
     {
         Uri(response_uri, capacity, "/404.html");
         return ERR_VAL;
     }
-    if (content_len <= 0 || content_len > (int)WEB_BODY_MAX)
+    int limit = group >= RELAY_MODE ? WEB_RELAY_BODY_MAX : WEB_BODY_MAX;
+    if (content_len <= 0 || content_len > limit)
     {
-        Uri(response_uri, capacity, content_len > (int)WEB_BODY_MAX ? "/413.json" : "/400.html");
+        Uri(response_uri, capacity, content_len > limit ? "/413.json" : "/400.html");
         return ERR_VAL;
     }
     if (post.phase != POST_EMPTY)
@@ -583,14 +640,16 @@ void httpd_post_finished(void *connection, char *response_uri, u16_t capacity)
     if (post.length == post.expected && !memchr(post.body, 0, post.length))
     {
         post.body[post.length] = 0;
-        if (ParsePatch(post.body, post.group, post.candidate, &post.mask))
+        bool valid = post.group >= RELAY_MODE ? ParseRelay(post.body, post.group) :
+                     ParsePatch(post.body, post.group, post.candidate, &post.mask);
+        if (valid)
         {
             post.phase = POST_QUEUED;
             post.requested_at = HAL_GetTick();
             return;
         }
     }
-    RecordSave(400u, -1, "stage=body");
+    if (post.group < RELAY_MODE) RecordSave(400u, -1, "stage=body");
     WebServer_PostClosed(connection);
 }
 
@@ -673,12 +732,51 @@ static const char *Commit(void)
     return saved_uri[group];
 }
 
+static const char *CommitRelay(void)
+{
+    bool manual = Relay_ManualActive();
+    bool stale = post.relay_revision != Relay_ManualRevision();
+    if (post.group == RELAY_MODE)
+    {
+        if (manual == post.relay_on) return "/relay-ack.json";
+        if (stale) return "/relay-409.json";
+        if (post.relay_on)
+        {
+            if (UI_ConfigActive()) return "/503.json";
+            if (!Relay_EnableCommandActive()) return "/relay-503.json";
+            Relay_ManualEnter();
+        }
+        else Relay_ManualExit();
+        return "/relay-ack.json";
+    }
+    if (!manual) return "/relay-auto.json";
+    if (!Relay_EnableCommandActive()) return "/relay-503.json";
+    bool on = (Relay_GetOnMask() & (1u << post.relay_index)) != 0u;
+    if (stale && on != post.relay_on) return "/relay-409.json";
+    switch (Relay_ManualSetOutput(post.relay_index, post.relay_on))
+    {
+        case RELAY_MANUAL_OK: return "/relay-ack.json";
+        case RELAY_MANUAL_UNAVAILABLE: return "/relay-503.json";
+        case RELAY_MANUAL_BUSY: return "/relay-pulse.json";
+        default: return "/relay-500.json";
+    }
+}
+
 void WebServer_Service(void)
 {
     uint32_t now = HAL_GetTick();
     bool serial_busy = DMX512_BusBusy();
     if (post.phase == POST_QUEUED)
     {
+        if (post.group >= RELAY_MODE)
+        {
+            /* Solo RAM e funzioni main del driver. Nessuna attesa I2C/seriale. */
+            const char *uri = CommitRelay();
+            void *connection = post.connection;
+            WebServer_PostClosed(connection);
+            httpd_adsw_reply(connection, uri);
+            return;
+        }
         bool ready = !serial_busy && !UI_ConfigActive() && !RDM_SavePending() && !ee_nfc_bus_reserved;
         if (ready || now - post.requested_at >= 1200u)
         {

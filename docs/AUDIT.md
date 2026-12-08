@@ -1025,3 +1025,9 @@ REQUEST,24 Init PASS; build ARM150unita' PASS. Nessun flash, commit o pubblicazi
 ## Compatibilità CubeMX
 
 Confrontate le baseline 1.4.0, 480 MHz, NFC/RDM e pre-Web. Le aggiunte applicative nei sorgenti generati sono nelle sezioni `USER CODE`. Il linker e la patch locale HTTP di lwIP richiedono conservazione separata durante una futura rigenerazione. Differenze rispetto al `.ioc`, rischi e verifiche in [CUBEMX_AUDIT.md](CUBEMX_AUDIT.md).
+
+## Controllo manuale Web delle uscite
+
+HOME e LCD condividono il modo e il target manuale di `relay_driver.c`. Due POST espliciti, limitati alla RAM, usano la coda HTTP esistente e la revisione del driver. Le callback validano e accodano. Il main esegue il comando, TIM6 gestisce gli impulsi e la Web UI rilegge lo stato logico. L'autorizzazione è affidata al controllo di accesso dell'installazione, con copertura dei due POST oltre alla pagina. Requisiti e semantica degli errori nel [contratto HTTP](../WebUI/API.md#controllo-manuale-relè).
+
+Verificati su host i 12 canali, 40 ms di impulso, 30 ms di guardia, OFF Time, passaggi manuale/auto, reset del driver, LCD, CDC, HTTP con due PCB e regressioni DMX/RDM/Art-Net/sACN, EEPROM e NFC. Verificati 10 test JavaScript e browser con API simulate, incluso secondo client, refresh, navigazione, offline e otto combinazioni Dark/Light da 320 a 1440 px. Build ARM Debug e Release riuscite. Restano le misure e la prova dei contatti su hardware.

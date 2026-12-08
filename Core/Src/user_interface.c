@@ -1462,6 +1462,22 @@ static void UI_RequestMenu(void)
     g_ui.force_redraw = true;
 }
 
+/* Main: il pannello segue le transizioni remote nelle pagine manuali e HOME. */
+static bool SyncManualPage(void)
+{
+    bool manual = Relay_ManualActive();
+    if (manual && (g_ui.state == UI_HOME || g_ui.state == UI_PAGE_MANUAL_CONFIRM))
+    {
+        s_manual_sel = 0;
+        g_ui.state = UI_PAGE_MANUAL;
+        LCD_Backlight_Wake();
+    }
+    else if (!manual && g_ui.state == UI_PAGE_MANUAL) g_ui.state = UI_HOME;
+    else return false;
+    g_ui.force_redraw = true;
+    return true;
+}
+
 void UserInterfaceTask(void)
 {
     static ui_state_t prev = (ui_state_t)-1;
@@ -1486,11 +1502,13 @@ void UserInterfaceTask(void)
         ev = EVT_IDLE_TIMEOUT;
     }
 
+    /* LCD e Web osservano lo stesso modo. Non reinterpretare un evento
+       acquisito per la pagina precedente dopo una transizione remota. */
+    if (SyncManualPage()) ev = EVT_NONE;
+
     if (g_ui.state == UI_HOME && prev != UI_HOME)
     {
         g_ui.force_redraw = true;
-        // ogni volta che rientri in HOME esci da manual mode
-        Relay_ManualExit();
     }
 
     // Render pagina corrente (se richiesto) – solo NON-HOME

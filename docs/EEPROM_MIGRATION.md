@@ -283,3 +283,5 @@ Decisione corrente RDM Node30 s (15 novembre2026): cessione e timestamp risiedon
 Ripristino URC01 pre-Node richiesto dopo conferma hardware positiva ADSW10030 s: nessuna modifica alle configurazioni persistenti di ADSW100 o alle procedure EEPROM; il rollback riguarda solo logica controller/PHY e relativi test URC01, mantenendo IPv4.
 
 Assegnazione ID96 (15 novembre2026): Model ID RDM e codice uploader/Product futuro sono costanti firmware, non campi EEPROM. Nessuna migrazione, scrittura di configurazione o modifica dei seriali UID; struttura, brand e impostazioni legacy preservati.
+
+Il controllo manuale Web usa solo RAM per modo, target e revisione. Il test HTTP confronta byte per byte i parametri CFG e verifica il contatore di commit prima e dopo i comandi relè.
