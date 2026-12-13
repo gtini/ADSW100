@@ -85,14 +85,34 @@ static volatile uint16_t relay_manual_mask;
 static uint32_t relay_manual_revision;
 static volatile uint16_t relay_target_mask;
 static volatile bool relay_initialized;
+static volatile bool relay_pulses_held;
 static volatile uint16_t stable_mask;
 static uint8_t phase[N_RLY];
 static uint32_t deadline[N_RLY];
+
+bool Relay_PulseActive(void)
+{
+    uint32_t lock = __get_PRIMASK();
+    __disable_irq();
+    bool active = false;
+    for (unsigned i = 0; i < N_RLY; ++i)
+    {
+        active |= phase[i] == 2u || phase[i] == 3u;
+    }
+    __set_PRIMASK(lock);
+    return active;
+}
+
+void Relay_HoldPulses(bool hold)
+{
+    relay_pulses_held = hold;
+}
 
 /* Inizializzazione prima del servizio TIM6; nessuna attesa bloccante. */
 void InitRelay(void)
 {
     relay_initialized = false;
+    relay_pulses_held = false;
     relay_manual_mode = 0;
     relay_manual_revision = 0;
     relay_manual_mask = relay_target_mask = stable_mask = 0;
@@ -199,6 +219,7 @@ void Relay_PulseService1ms(void)
             if ((int32_t)(now - deadline[i]) < 0) continue;
             phase[i] = 0;
         }
+        if (relay_pulses_held) continue;
         if (phase[i] == 1)
         {
             if (on) phase[i] = 0;

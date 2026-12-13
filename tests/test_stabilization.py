@@ -224,7 +224,7 @@ int main(void) {
  uint8_t pkt[530]={0};memcpy(pkt,"Art-Net",8);pkt[9]=0x50;pkt[11]=14;pkt[14]=0x34;pkt[15]=0x12;pkt[16]=2;pkt[17]=1;
  struct pbuf *p=pbuf_alloc(0,530,0);memcpy(p->payload,pkt,530);artnet_udp_recv(NULL,&pcb,p,&ip,6454);assert(!ArtNet_FindUniverse(0x1234,false));
  pkt[17]=0;p=pbuf_alloc(0,530,0);memcpy(p->payload,pkt,530);artnet_udp_recv(NULL,&pcb,p,&ip,6454);assert(ArtNet_GetSlotsView(0x1234,&out)==512);
- const char *manufacturer_names[]={"AXX-Systems","Videlio HMS","Generic"};
+ const char *manufacturer_names[]={"AXN-Systems","Videlio HMS","Generic"};
  for (unsigned id=0;id<BRAND_COUNT;id++) {
   brand=id;send_artpoll_reply(&ip,6454);assert(reply[24]==0xFA && reply[25]==0x17);
   assert(reply[20]==0xFF && reply[21]==0xFF);
@@ -312,6 +312,16 @@ int main(void) {
  dmx_timeout=0;RelayTask();relay_tick(2072);assert(coils==0 && Relay_GetOnMask()==1);
  Relay_ManualExit();relay_tick(2073);assert(coils==RLY_OFF_PIN[0]);
  InitRelay();assert(!Relay_ManualActive() && Relay_ManualRevision()==0 && coils==0);
+ /* La manutenzione termina l'impulso già attivo e differisce quelli nuovi. */
+ relay_tick(3000);relay_tick(3040);relay_tick(3070);Relay_ManualEnter();
+ assert(Relay_ManualSetOutput(0,true)==RELAY_MANUAL_OK);
+ relay_tick(3071);assert(coils==RLY_ON_PIN[0] && Relay_PulseActive());
+ Relay_HoldPulses(true);
+ assert(Relay_ManualSetOutput(1,true)==RELAY_MANUAL_OK);
+ relay_tick(3110);assert(coils==RLY_ON_PIN[0]);
+ relay_tick(3111);assert(coils==0 && !Relay_PulseActive());
+ relay_tick(3200);assert(coils==0);
+ Relay_HoldPulses(false);relay_tick(3201);assert(coils==RLY_ON_PIN[1]);
  return 0;
 }
 '''
@@ -672,12 +682,15 @@ static UART_Registers registers;
 static UART_HandleTypeDef uart={.Instance=&registers};
 static uint64_t time_us;
 static void advance_us(unsigned us) {time_us+=us;DWT->CYCCNT=(uint32_t)(time_us*480u);tick=(uint32_t)(time_us/1000);}
+static void expire_tim7(void) {
+ TIM7->CNT=0;
+ if(TIM7->CR1&TIM_CR1_OPM)TIM7->CR1&=~TIM_CR1_CEN;
+ TIM7->SR|=TIM_SR_UIF;TIM7_IRQHandler();
+}
 /* STM32: ARR=0 ferma il contatore, anche con CEN=1; OPM spegne CEN a UIF. */
 static void timer(void) {
  if(!(TIM7->CR1&TIM_CR1_CEN) || !TIM7->ARR){advance_us(1000);return;}
- unsigned period=TIM7->ARR+1;advance_us(period);TIM7->CNT=0;
- if(TIM7->CR1&TIM_CR1_OPM)TIM7->CR1&=~TIM_CR1_CEN;
- TIM7->SR|=TIM_SR_UIF;TIM7_IRQHandler();
+ unsigned period=TIM7->ARR+1;advance_us(period);expire_tim7();
 }
 static void receive(unsigned flags,unsigned value) {registers.ISR=flags;registers.RDR=value;DMX512UARTInterrupt(&uart);registers.ISR&=~USART_ISR_RXNE_RXFNE;}
 static void finish_tx(void) {
@@ -718,6 +731,83 @@ static void discovery_cycle(void) {
  soak_receive(1,0x10,range,12,true);assert(tx_state==5);finish_tx();assert(tx_count==24);
  soak_receive(2,0x10,NULL,0,false);assert(tx_state);finish_tx();assert(muted);
  assert((registers.CR1&USART_CR1_RE) && (registers.CR1&USART_CR1_RXNEIE_RXFNEIE) && !(coils&RDM_DIR_Pin));
+}
+/* Golden URC01 INITIATE: envelope/CRC16 BE, descriptor SDI1 LE. */
+static void update_put_le(uint8_t *p,uint32_t value) {
+ for(unsigned j=0;j<4u;j++)p[j]=(uint8_t)(value>>(8u*j));
+}
+/* Inietta l'IRQ di fine finestra durante il payload, anche se il primo BREAK
+   arriva vicino alla fine del MARK. Il modello non simula il livello A/B. */
+static void update_delay(unsigned delay, uint64_t *expiry) {
+ if(*expiry && time_us+delay>=*expiry){
+  unsigned before=(unsigned)(*expiry-time_us);
+  advance_us(before);delay-=before;*expiry=0;
+  assert(bus_state==BUS_UPDATE_RX);
+  expire_tim7();assert(DMX512_UpdateRxReady() && bus_state==BUS_UPDATE_RX);
+ }
+ advance_us(delay);
+}
+static void update_frame_send_at_window(const uint8_t *slots, unsigned count, uint64_t expiry) {
+ /* URC01 attuale usa 8 us di pre-MARK, 120 us di BREAK, 16 us di MAB e slot da 44 us. */
+ update_delay(8u+40u,&expiry);receive(USART_ISR_FE,0);
+ update_delay(80u+16u+44u,&expiry);receive(USART_ISR_RXNE_RXFNE,DMX_FW_START_CODE);
+ for(unsigned i=0;i<count;i++){
+  update_delay(44u,&expiry);receive(USART_ISR_RXNE_RXFNE,slots[i]);
+ }
+ assert(!expiry);
+ registers.ISR=0;DMX512_Service();advance_us(100000u);
+}
+static void update_frame_send(const uint8_t *slots, unsigned count) {
+ update_frame_send_at_window(slots,count,0u);
+}
+static void update_entry_tests(void) {
+ uint8_t slots[86]={2,6,1,0,86,1,0,1,7,0,0,0,96,1,0,0,6,0x9A,0x12,0x34};
+ uint8_t *d=slots+20;
+ memset(d,255,64);memcpy(d,"SDI1",4);
+ d[4]=1;d[5]=0;d[6]=64;d[7]=0;
+ const uint32_t fields[]={96,1,APP_START,APP_VECTOR_OFFSET,APP_VECTOR_TABLE_BYTES+2,0x00010600,0,1,APP_COMMIT_OFFSET,APP_COMMIT_SLOT_SIZE};
+ for(unsigned i=0;i<sizeof fields/sizeof fields[0];i++)update_put_le(d+8+4*i,fields[i]);
+ update_put_le(d+60,ImageCRC32_Calculate(d,60));
+ PutWord(slots+84,DmxFW_CRC16(0xFFFFu,slots,84));
+ for(unsigned role=0;role<3;role++) for(unsigned long_window=0;long_window<(role?2u:1u);long_window++){
+  InitDMX512(&uart);dmx_port_mode=role;registers.ISR=0;DMX512_Service();
+  update_reset_calls=0;update_armed=false;
+  update_frame_send(slots,40);
+  slots[13]=2;PutWord(slots+84,DmxFW_CRC16(0xFFFFu,slots,84));update_frame_send(slots,86);
+  slots[13]=1;PutWord(slots+84,DmxFW_CRC16(0xFFFFu,slots,84));
+  assert(!update_reset_calls && !update_initiates);
+  if(role){
+   advance_us(2100000);timer();assert(tx_state && (coils&RDM_DIR_Pin));
+   assert(!(registers.CR1&USART_CR1_RE));
+   assert(!DMX512_UpdateRxReady());
+   listen_phase=long_window?31u:0u;
+   finish_tx();assert(DMX512_UpdateRxReady());
+   assert(registers.CR1&USART_CR1_RE);
+   assert(registers.CR1&USART_CR1_RXNEIE_RXFNEIE);
+   assert(registers.CR3&USART_CR3_EIE);
+   assert(TIM7->ARR==3999u);
+   uint64_t fc=time_us;
+   unsigned window=long_window?20000u:4000u;
+   if(long_window) while(time_us-fc<19000u){timer();assert(DMX512_UpdateRxReady());}
+   advance_us(window-300u-(unsigned)(time_us-fc));
+   update_frame_send_at_window(slots,86u,fc+window);
+   assert(!update_reset_calls && update_initiates==1u && DMX512_UpdateRxReady());
+  }
+  for(unsigned i=role?1u:0u;i<7u;i++){
+   update_frame_send(slots,86);timer();assert(!tx_state && !(coils&RDM_DIR_Pin));
+  }
+  assert(!update_reset_calls && update_initiates==7);
+  slots[85]^=1;update_frame_send(slots,86);slots[85]^=1;
+  assert(!update_initiates && !update_reset_calls);
+  for(unsigned i=0;i<7;i++)update_frame_send(slots,86);
+  assert(!update_reset_calls);
+  update_frame_send(slots,86);
+  assert(update_reset_calls==1 && !update_armed && !tx_state && !(coils&RDM_DIR_Pin));
+  assert(update_pulses_held);
+  advance_us(500000);DMX512_Service();assert(!update_pulses_held);
+  if(role){timer();assert(tx_state);finish_tx();}
+ }
+ puts("DMX update app: RX a DE basso, fine finestra 4/20 ms durante INITIATE, ripresa e reset senza encoder PASS");
 }
 static void rdm_long_run(void) {
  setbuf(stdout,NULL);
@@ -1070,6 +1160,7 @@ int main(void) {
  puts("Node management session: 10 minutes per Node with 500ms GET, SET/readback, timeout resumes full DMX frame, return IN OK");
  rdm_controller_hold_tests();
  rdm_long_run();
+ update_entry_tests();
  /* Un EUI non nel dominio noto disabilita soltanto RDM, mai UID di fallback. */
  char phy[256];uint32_t saved_cr1=registers.CR1;unsigned saved_bus=bus_state;
  DMX512_FormatDiagnostics(phy,sizeof phy);assert(strstr(phy,"ms=") && strstr(phy,"cr1=") && registers.CR1==saved_cr1 && bus_state==saved_bus);
@@ -1213,7 +1304,22 @@ def run():
             ui = ui_functions() if define == 'UI_TEST' else ''
             if define == 'NODE_RDM_TEST':
                 identity += f'#include "{ROOT / "Core/Src/eeprom.c"}"\n#include "{ROOT / "Core/Src/rdm.c"}"\n#include "{ROOT / "Core/Src/relay_driver.c"}"\n'
+            if filename in ('dmx_512.c', 'usb_debug.c'):
+                identity += '#include "update_service.h"\n'
+                identity += ('static bool update_armed; static unsigned update_reset_calls;\n'
+                             'bool UpdateService_PhysicalAccess(void) { return update_armed; }\n'
+                             'void UpdateService_TryReset(void) { ++update_reset_calls; }\n')
+            if filename == 'dmx_512.c':
+                identity += 'void UpdateService_TryDmxReset(void) { ++update_reset_calls; }\n'
+                if define != 'NODE_RDM_TEST':
+                    identity += 'void Relay_HoldPulses(bool hold) {}\n'
+                identity += ''.join(f'#include "{ROOT / "Core/Update" / module}.c"\n'
+                                    for module in ('dmx_fw_protocol', 'image_validation', 'crc32'))
+                identity += ('bool ImagePlatform_Read(uint32_t a, uint8_t *b, size_t n) { return false; }\n'
+                             'bool ImagePlatform_ValidateVectors(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return false; }\n')
             if define == 'CDC_TEST':
+                identity += ('bool UpdateService_Cdc(char *line, char *response, size_t capacity, bool *enter) '
+                             '{ return false; }\n')
                 identity += f'#include "{ROOT / "Core/Src/eeprom.c"}"\n' + CDC_MOCK
             harness.write_text(f'#define {define}\n#include "h_files.h"\n' + identity + f'#include "{ROOT / "Core/Src" / filename}"\n' + ui + body)
             exe = tmp / 'test'
@@ -1249,8 +1355,8 @@ def arm_build(output, defines=(), configuration="Debug"):
     (output/'build-flags.txt').write_text(configuration+'\n'+'\n'.join(flags)+'\n')
     sources = []
     for folder in ['Core', 'LWIP', 'USB_DEVICE', 'Middlewares', 'Drivers/STM32H7xx_HAL_Driver/Src']:
-        sources += [p for p in (ROOT/folder).rglob('*.c') if 'template' not in p.name]
-    sources += list((ROOT/'Core').rglob('*.s'))
+        sources += [p for p in (ROOT/folder).rglob('*.c') if 'template' not in p.name and 'Boot' not in p.parts and p.name != 'update_engine.c']
+    sources += [p for p in (ROOT/'Core').rglob('*.s') if 'Boot' not in p.parts]
     def compile_one(item):
         index, source = item
         obj = output/f'{index}.o'

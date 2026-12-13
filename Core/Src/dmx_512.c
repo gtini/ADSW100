@@ -8,6 +8,11 @@
 #include "h_files.h"
 #include "defs.h"
 #include "rdm.h"
+#include "update_service.h"
+#include "../Boot/target_config.h"
+#include "../Update/dmx_fw_protocol.h"
+#include "../Update/image_format.h"
+#include "../Update/image_validation.h"
 
 /* ISR possiede staging/pending, main possiede dmxRxBuffer pubblicato. */
 volatile uint8_t dmxRxBuffer[512];
@@ -43,7 +48,21 @@ static volatile uint32_t rdm_next_end;
 static volatile uint16_t rdm_length;
 static volatile uint32_t rdm_end;
 static volatile bool rdm_ready;
-static bool receiving_rdm;
+static bool receiving_rdm, receiving_update;
+#define UPDATE_INITIATE_SLOTS (DMX_FW_HEADER_SIZE + 6u + IMAGE_DESCRIPTOR_SIZE + 2u)
+#define UPDATE_INITIATE_GAP_MS 400u
+#define UPDATE_REQUIRED_INITIATES 8u
+#define NODE_UPDATE_LISTEN_US 4000u
+static uint8_t update_frame[UPDATE_INITIATE_SLOTS];
+static uint32_t rx_sequence, update_sequence;
+static volatile bool update_ready;
+static volatile uint8_t update_initiates;
+static volatile uint32_t update_initiate_at;
+static volatile uint32_t update_breaks, update_frames, update_short;
+static uint32_t update_valid, update_bad_frame, update_bad_target, update_bad_descriptor;
+static uint32_t update_reset_requests;
+static bool update_pulses_held;
+
 static uint16_t rdm_count;
 static uint32_t frame_start;
 static volatile uint32_t frames_sent, rdm_seen, tx_faults;
@@ -54,7 +73,7 @@ static volatile uint32_t rx_bytes, dmx_frames, rx_deferred;
    il bus a un pacchetto in corso o a una risposta non ancora terminata al TC. */
 typedef enum
 {
-    BUS_IDLE, BUS_START_CODE, BUS_RDM_RX, BUS_DMX_RX,
+    BUS_IDLE, BUS_START_CODE, BUS_RDM_RX, BUS_DMX_RX, BUS_UPDATE_RX,
     BUS_RDM_PENDING, BUS_RDM_PROCESSING, BUS_RDM_REPLY, BUS_OTHER_REPLY
 } bus_state_t;
 static volatile bus_state_t bus_state;
@@ -66,7 +85,7 @@ static void ReceiverAbort(void)
 {
     rx_index = -2;
     rx_count = rdm_count = 0;
-    receiving_rdm = false;
+    receiving_rdm = receiving_update = false;
     bus_state = BUS_IDLE;
 }
 
@@ -78,6 +97,7 @@ static void ReceiverExpire(void)
     uint32_t cycles = DWT->CYCCNT, per_us = SystemCoreClock / 1000000u;
     if ((bus_state == BUS_START_CODE && now - rx_started_at > 2002u) ||
         (bus_state == BUS_DMX_RX && now - rx_started_at > 1252u) ||
+        (bus_state == BUS_UPDATE_RX && now - rx_started_at > 25u) ||
         (bus_state == BUS_RDM_RX &&
          (cycles - rx_last_cycles > RDM_INTERBYTE_US * per_us ||
           cycles - rx_started_cycles > RDM_PACKET_US * per_us)) ||
@@ -86,18 +106,38 @@ static void ReceiverExpire(void)
         (bus_state == BUS_OTHER_REPLY && now - rx_started_at >= 6u))
     {
         ++rx_timeouts;
+        if (bus_state == BUS_UPDATE_RX) ++update_short;
         /* Scade la proprieta' del bus, non il messaggio. Un broadcast UN_MUTE
            resta da elaborare nel main anche oltre la deadline delle risposte. */
         ReceiverAbort();
     }
 }
 
+static bool UpdateEntryActive(uint32_t now)
+{
+    return update_initiates != 0u && now - update_initiate_at < UPDATE_INITIATE_GAP_MS;
+}
+
 bool DMX512_CanReply(void)
 {
-    return port_uart && !tx_state && !rdm_ready &&
+    return port_uart && !UpdateEntryActive(HAL_GetTick()) && !tx_state && !rdm_ready &&
            (bus_state == BUS_IDLE || bus_state == BUS_RDM_PROCESSING) &&
            !(port_uart->Instance->ISR & (USART_ISR_BUSY | USART_ISR_RXNE_RXFNE |
                                        USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE));
+}
+
+bool DMX512_UpdateRxReady(void)
+{
+    return port_uart && tx_state == 0u &&
+           HAL_GPIO_ReadPin(RDM_DIR_GPIO_Port, RDM_DIR_Pin) == GPIO_PIN_RESET;
+}
+
+void DMX512_FormatUpdateDiagnostics(char *out, size_t capacity)
+{
+    snprintf(out, capacity, "br=%lX sc=%lX short=%lX init=%lX frm=%lX id=%lX sdi=%lX reset=%lX",
+             (unsigned long)update_breaks, (unsigned long)update_frames, (unsigned long)update_short,
+             (unsigned long)update_valid, (unsigned long)update_bad_frame, (unsigned long)update_bad_target,
+             (unsigned long)update_bad_descriptor, (unsigned long)update_reset_requests);
 }
 
 bool DMX512_BusBusy(void)
@@ -204,7 +244,7 @@ static void ReceiveDirection(void)
     tx_state = 0;
     rx_index = -2;
     rx_count = rdm_count = 0;
-    receiving_rdm = false;
+    receiving_rdm = receiving_update = false;
     bus_state = BUS_IDLE;
 }
 
@@ -236,10 +276,10 @@ static void NodeTryStart(void)
     uint32_t now = HAL_GetTick();
     if (applied_port == DMX_PORT_IN || applied_port > DMX_PORT_SACN_NODE) return;
     bool rdm_controller = RDMControllerPresent(now);
-    if ((int32_t)(now - listen_until) < 0 || bus_state != BUS_IDLE ||
+    if ((int32_t)(now - listen_until) < 0 || bus_state != BUS_IDLE || update_ready ||
         (rx_activity_seen && now - rx_activity_at < 30u) ||
         (controller_seen && now - controller_at < 2000u) ||
-        rdm_controller ||
+        rdm_controller || UpdateEntryActive(now) ||
         (port_uart->Instance->ISR & (USART_ISR_RXNE_RXFNE | USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE | USART_ISR_BUSY)) ||
         HAL_GPIO_ReadPin(RDM_RXD_GPIO_Port, RDM_RXD_Pin) == GPIO_PIN_RESET)
     {
@@ -308,7 +348,7 @@ bool DMX512_SendPacket(const uint8_t *data, uint16_t count, bool discovery, uint
     if (!port_uart || !data || !count || count > sizeof tx_data || age > DMX_RDM_SERVICE_US * per_us) return false;
     uint32_t key = __get_PRIMASK();
     __disable_irq();
-    if (tx_state || rdm_ready ||
+    if (UpdateEntryActive(HAL_GetTick()) || tx_state || rdm_ready ||
         (bus_state != BUS_IDLE && bus_state != BUS_RDM_PROCESSING) ||
         (port_uart->Instance->ISR & (USART_ISR_BUSY | USART_ISR_RXNE_RXFNE |
                                      USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE)))
@@ -357,7 +397,10 @@ void InitDMX512(UART_HandleTypeDef *huart)
     rx_count = 0;
     applied_port = DMX_PORT_IN;
     tx_state = 0;
-    rdm_ready = rdm_next_ready = false;
+    rdm_ready = rdm_next_ready = update_ready = false;
+    receiving_update = false;
+    update_initiates = 0u;
+    rx_sequence = 0u;
     rx_activity_seen = controller_seen = rdm_controller_seen = false;
     rdm_controller_at = 0;
     bus_state = BUS_IDLE;
@@ -398,8 +441,9 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
     {
         ++frames_sent;
         ReceiveDirection();
-        listen_until = HAL_GetTick() + ((++listen_phase & 31u) == 0 ? 20u : 2u);
-        if (applied_port != DMX_PORT_IN) TimerArm(2000);
+        /* URC01 può agganciare il TC di un frame completo in questa finestra. */
+        listen_until = HAL_GetTick() + ((++listen_phase & 31u) == 0 ? 20u : 4u);
+        if (applied_port != DMX_PORT_IN) TimerArm(NODE_UPDATE_LISTEN_US);
     }
     if (!(flags & (USART_ISR_RXNE_RXFNE | USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE))) return;
     uint8_t data = (uint8_t)READ_REG(huart->Instance->RDR);
@@ -421,12 +465,15 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
     if (flags & (USART_ISR_NE | USART_ISR_ORE))
     {
         __HAL_UART_CLEAR_FLAG(huart, UART_CLEAR_NEF | UART_CLEAR_OREF | UART_CLEAR_FEF);
+        if (receiving_update) ++update_short;
         ReceiverAbort();
         return;
     }
     if (flags & USART_ISR_FE)
     {
         __HAL_UART_CLEAR_FLAG(huart, UART_CLEAR_FEF);
+        if (data == 0) ++update_breaks;
+        if (receiving_update) ++update_short;
         if (data == 0 && rx_count > 0)
         {
             memcpy(pending, staging, rx_count);
@@ -442,7 +489,7 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
             }
         }
         rx_count = rdm_count = 0;
-        receiving_rdm = false;
+        receiving_rdm = receiving_update = false;
         rx_index = data == 0 ? -1 : -2;
         frame_start = DMX512_Cycles();
         rx_started_at = HAL_GetTick();
@@ -452,7 +499,10 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
     if (!(flags & USART_ISR_RXNE_RXFNE) || rx_index == -2) return;
     if (rx_index == -1)
     {
+        ++rx_sequence;
         receiving_rdm = data == 0xCC;
+        receiving_update = data == DMX_FW_START_CODE;
+
         if (receiving_rdm)
         {
             bus_state = BUS_RDM_RX;
@@ -461,10 +511,31 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
             rdm_count = 1;
             rx_index = 0;
         }
+        else if (receiving_update)
+        {
+            ++update_frames;
+            rx_index = 0;
+            bus_state = BUS_UPDATE_RX;
+        }
         else
         {
             rx_index = data == DMX_ST_CODE ? 0 : -2;
             bus_state = data == DMX_ST_CODE ? BUS_DMX_RX : BUS_IDLE;
+        }
+    }
+    else if (receiving_update)
+    {
+        /* Alt start code separato. L'ISR pubblica solo INITIATE della lunghezza attesa. */
+        staging[rx_index++] = data;
+        if (rx_index == UPDATE_INITIATE_SLOTS)
+        {
+            if (!update_ready)
+            {
+                memcpy(update_frame, staging, sizeof update_frame);
+                update_sequence = rx_sequence;
+                update_ready = true;
+            }
+            ReceiverAbort();
         }
     }
     else if (receiving_rdm)
@@ -510,10 +581,80 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart)
     }
 }
 
+/* Main: otto INITIATE consecutivi dello stesso pacchetto e della stessa sessione. */
+static void UpdateEntryTask(void)
+{
+    static uint8_t previous[UPDATE_INITIATE_SLOTS];
+    static uint32_t previous_sequence;
+    if (!update_ready)
+    {
+        return;
+    }
+    uint8_t slots[UPDATE_INITIATE_SLOTS];
+    uint32_t lock = __get_PRIMASK();
+    __disable_irq();
+    memcpy(slots, update_frame, sizeof slots);
+    uint32_t sequence = update_sequence;
+    update_ready = false;
+    __set_PRIMASK(lock);
+
+    const ImageValidation_Config config =
+    {
+        ADSW_UPLOADER_PRODUCT_ID, ADSW_UPDATE_TARGET_ID, APP_START, APP_LIMIT,
+        APP_VECTOR_OFFSET, APP_COMMIT_OFFSET, APP_COMMIT_SLOT_SIZE
+    };
+    DmxFW_Message request;
+    uint32_t *rejected = NULL;
+    if (!DmxFW_Parse(slots, sizeof slots, &request) || request.command != DMX_FW_INITIATE || request.session_id == 0u)
+    {
+        rejected = &update_bad_frame;
+    }
+    else if (request.product_id != config.product_id || request.target_id != config.target_id)
+    {
+        rejected = &update_bad_target;
+    }
+    else if (!ImageValidation_ValidateDescriptor(&config, request.descriptor) ||
+             request.image_size != config.vector_offset + Image_ReadU32(request.descriptor + 24))
+    {
+        rejected = &update_bad_descriptor;
+    }
+    if (rejected)
+    {
+        ++*rejected;
+        update_initiates = 0u;
+        return;
+    }
+    ++update_valid;
+    uint32_t now = HAL_GetTick();
+    bool repeated = update_initiates != 0u && now - update_initiate_at < UPDATE_INITIATE_GAP_MS &&
+                    sequence == previous_sequence + 1u && memcmp(slots, previous, sizeof slots) == 0;
+    previous_sequence = sequence;
+    update_initiate_at = now;
+    update_initiates = repeated ? (update_initiates < UPDATE_REQUIRED_INITIATES ?
+                                   update_initiates + 1u : UPDATE_REQUIRED_INITIATES) : 1u;
+    if (!repeated)
+    {
+        memcpy(previous, slots, sizeof previous);
+    }
+}
+
 /* Sezione critica limitata a copia 512 byte: impedisce pubblicazioni strappate. */
 void DMX512_Service(void)
 {
     if (!port_uart) return;
+    UpdateEntryTask();
+    bool reset_pending = update_initiates >= UPDATE_REQUIRED_INITIATES && UpdateEntryActive(HAL_GetTick());
+    if (reset_pending != update_pulses_held)
+    {
+        update_pulses_held = reset_pending;
+        Relay_HoldPulses(reset_pending);
+        if (reset_pending) ++update_reset_requests;
+    }
+    if (reset_pending)
+    {
+        UpdateService_TryDmxReset();
+        return;
+    }
     uint32_t expiration_lock = __get_PRIMASK();
     __disable_irq();
     ReceiverExpire();

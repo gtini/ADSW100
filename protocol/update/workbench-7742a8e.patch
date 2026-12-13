@@ -1,0 +1,197 @@
+--- a/packages/sd_device_service/lib/src/sdu1.dart
++++ b/packages/sd_device_service/lib/src/sdu1.dart
+@@ -85,25 +85,50 @@
+       serial.substring(9, 13).toUpperCase();
+ }
+ 
++typedef _Sdu1Geometry = ({
++  int start, int limit, int unit, Set<int> sectors, int ramStart, int maxMsp,
++});
++
++_Sdu1Geometry? _geometry(int product, int target) => switch ((product, target)) {
++  (94, 1) => (
++    start: 0x08008000, limit: 0x0807f000, unit: 8,
++    sectors: const {2048, 4096}, ramStart: 0x20000000, maxMsp: 0x20018000,
++  ),
++  (96, 1) => (
++    start: 0x08100000, limit: 0x08200000, unit: 32,
++    sectors: const {0x20000}, ramStart: 0x24000000, maxMsp: 0x2407ffe0,
++  ),
++  _ => null,
++};
++
++bool supportsSdu1Target(int product, int target) => _geometry(product, target) != null;
++
+ void preflightDrvStg4(St2fwPackage package) {
++  if (package.descriptor.productId != 94 || package.descriptor.targetId != 1) {
++    throw const FormatException('DRV_STG4 update image is incompatible.');
++  }
++  preflightSdu1(package);
++}
++
++void preflightSdu1(St2fwPackage package) {
+   final descriptor = package.descriptor;
++  final geometry = _geometry(descriptor.productId, descriptor.targetId);
+   final size = descriptor.logicalSize;
+   final data = ByteData.sublistView(package.image);
+-  if (descriptor.productId != 94 ||
+-      descriptor.targetId != 1 ||
+-      descriptor.linkAddress != 0x08008000 ||
++  if (geometry == null ||
++      descriptor.linkAddress != geometry.start ||
+       descriptor.vectorOffset != 0x400 ||
+       descriptor.commitOffset != 64 ||
+       descriptor.commitSlotSize != 32 ||
+       descriptor.flags & Sdi1Descriptor.flagVersionMmMmPp == 0 ||
+       descriptor.firmwareVersion == 0 ||
+-      size > 0x0807f000 - 0x08008000 ||
+-      package.image.length != ((size + 7) & ~7)) {
+-    throw const FormatException('DRV_STG4 update image is incompatible.');
++      size > geometry.limit - geometry.start ||
++      package.image.length != ((size + geometry.unit - 1) & -geometry.unit)) {
++    throw const FormatException('SDU1 update image is incompatible.');
+   }
+   final stack = data.getUint32(descriptor.vectorOffset, Endian.little);
+-  if (stack <= 0x20000000 || stack > 0x20018000 || stack & 7 != 0) {
+-    throw const FormatException('DRV_STG4 stack address is invalid.');
++  if (stack <= geometry.ramStart || stack > geometry.maxMsp || stack & 7 != 0) {
++    throw const FormatException('SDU1 stack address is invalid.');
+   }
+ }
+ 
+@@ -165,7 +190,9 @@
+     required FutureOr<void> Function() authorize,
+     void Function(int done, int total)? progress,
+   }) async {
+-    preflightDrvStg4(package);
++    preflightSdu1(package);
++    final descriptor = package.descriptor;
++    final geometry = _geometry(descriptor.productId, descriptor.targetId)!;
+     final info = await _exchange(_hello, _info);
+     int field(int index) => info.getUint32(index * 4, Endian.little);
+     final uid =
+@@ -173,15 +200,15 @@
+     final sector = field(8);
+     final size = package.descriptor.logicalSize;
+     if (uid != bootSerial.toUpperCase() ||
+-        field(0) != 94 ||
+-        field(1) != 1 ||
+-        field(2) != 0x08008000 ||
+-        field(3) != 0x0807f000 ||
++        field(0) != descriptor.productId ||
++        field(1) != descriptor.targetId ||
++        field(2) != geometry.start ||
++        field(3) != geometry.limit ||
+         field(4) != 0x400 ||
+         field(5) != 64 ||
+         field(6) != 32 ||
+-        field(7) != 8 ||
+-        (sector != 2048 && sector != 4096) ||
++        field(7) != geometry.unit ||
++        !geometry.sectors.contains(sector) ||
+         field(9) != _blockSize ||
+         field(11) != 1 ||
+         ((size + sector - 1) ~/ sector) * sector > field(3) - field(2)) {
+--- a/packages/sd_device_service/lib/src/device_engine.dart
++++ b/packages/sd_device_service/lib/src/device_engine.dart
+@@ -193,18 +193,28 @@
+     void Function(int done, int total)? progress,
+   }) async {
+     preflightDrvStg4(package);
++    return updateSdu1(package, authorize: authorize, progress: progress);
++  }
++
++  Future<DeviceIdentity> updateSdu1(
++    St2fwPackage package, {
++    required FutureOr<void> Function() authorize,
++    void Function(int done, int total)? progress,
++  }) async {
++    preflightSdu1(package);
++    final descriptor = package.descriptor;
+     final app = _session;
+     final expected = identity;
+     final serial = _selected?.usbSerial?.toUpperCase();
+     if (app == null ||
+         expected == null ||
+-        expected.productId != 94 ||
+-        expected.targetId != 1 ||
++        expected.productId != descriptor.productId ||
++        expected.targetId != descriptor.targetId ||
+         serial == null ||
+         !RegExp(r'^[0-9A-F]{12}$').hasMatch(serial) ||
+         _changing ||
+         _updating) {
+-      throw StateError('A verified pilot application connection is required');
++      throw StateError('A verified matching application connection is required');
+     }
+     _updating = true;
+     final generation = _generation;
+--- a/apps/workbench/lib/src/device/device_workbench.dart
++++ b/apps/workbench/lib/src/device/device_workbench.dart
+@@ -59,6 +59,13 @@
+   bool get isPilot =>
+       _engine.identity?.productId == _pilotProduct &&
+       _engine.identity?.targetId == _pilotTarget;
++  bool get supportsFirmwareUpdate {
++    final current = identity;
++    return current != null &&
++        supportsSdu1Target(current.productId, current.targetId) &&
++        _engine.capabilities['update.enter']?.access == 'physical_service';
++  }
++
+   bool get isUrc =>
+       _engine.identity?.productId == 95 && _engine.identity?.targetId == 1;
+   bool get hasUrcService =>
+@@ -472,7 +479,7 @@
+     if (selected.digest != expectedDigest) {
+       throw const FormatException('Pacchetto cambiato dopo la conferma.');
+     }
+-    preflightDrvStg4(selected.package);
++    preflightSdu1(selected.package);
+     final connectedIdentity = identity;
+     final operation = 'production.updateFirmware.${selected.digest}';
+     await access.audit(actor, operation, 'confirmed');
+@@ -482,7 +489,7 @@
+     _snapshot = null;
+     _changed();
+     try {
+-      final installed = await _engine.updateDrvStg4(
++      final installed = await _engine.updateSdu1(
+         selected.package,
+         authorize: () {
+           if (access.require(Permission.firmwareUpdate) != actor) {
+--- a/apps/workbench/lib/src/production/production_page.dart
++++ b/apps/workbench/lib/src/production/production_page.dart
+@@ -271,7 +271,7 @@
+     }
+     final bytes = await file.readAsBytes();
+     final selected = inspectFirmwarePackage(bytes);
+-    if (program) preflightDrvStg4(selected.package);
++    if (program) preflightSdu1(selected.package);
+     if (!mounted) return;
+     final descriptor = selected.package.descriptor;
+     final confirmed = await showDialog<bool>(
+@@ -287,8 +287,12 @@
+               'Firmware ${versionLabel(descriptor.firmwareVersion)}',
+               'SHA-256 ${selected.digest}',
+               if (program)
+-                'Abilita il menu fisico di servizio prima di proseguire. '
+-                    'Mantieni collegamento e alimentazione fino alla verifica finale.',
++                if (descriptor.productId == 96)
++                  'Tieni premuto l’encoder fino alla comparsa della porta bootloader. '
++                      'Mantieni collegamento e alimentazione fino alla verifica finale.'
++                else
++                  'Abilita il menu fisico di servizio prima di proseguire. '
++                      'Mantieni collegamento e alimentazione fino alla verifica finale.',
+             ].join('\n\n'),
+           ),
+         ),
+@@ -638,7 +642,7 @@
+                   onPressed: _busy ? null : () => _firmware(program: false),
+                   child: const Text('Consulta pacchetto ST2FW'),
+                 ),
+-                if (pilot)
++                if (pilot || (widget.device.connected && widget.device.supportsFirmwareUpdate))
+                   OutlinedButton(
+                     onPressed: _busy ? null : () => _firmware(program: true),
+                     child: const Text('Programma firmware'),

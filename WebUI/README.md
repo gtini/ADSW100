@@ -11,7 +11,7 @@ python3 WebUI/generate_fsdata.py
 python3 WebUI/generate_fsdata.py --check
 ```
 
-Il generatore ammette soltanto `index.html`, `style.css`, `app.js`, `http.js` e `vendor/bootstrap.min.css`. Nel filesystem ROM non entrano test, documentazione o demo. Il risultato `fsdata.inc` è incluso da `fs.c` e non va compilato come sorgente a sé. In CubeIDE compilare ADSW100 Debug o Release dopo aver rigenerato gli asset. Il linker e il layout Flash ADSW100 sono quelli del progetto.
+Il generatore ammette soltanto `index.html`, `style.css`, `app.js`, `http.js` e `vendor/bootstrap.min.css`. Nel filesystem ROM non entrano test, documentazione o demo. Il risultato `fsdata.inc` è incluso da `fs.c` e non va compilato come sorgente a sé. La build Release di CubeIDE rigenera automaticamente gli asset quando cambiano e li include in `ADSW100.factory.hex`. Per Debug è disponibile il comando manuale sopra. Il linker e il layout Flash ADSW100 sono quelli del progetto.
 
 Per ispezionare solo il frontend da Mac, dalla radice del repository:
 

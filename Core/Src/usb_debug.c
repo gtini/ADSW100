@@ -6,8 +6,8 @@
  */
 #include "usb_debug.h"
 #include "web_server.h"
+#include "update_service.h"
 #include "usb_device.h"
-#include "usbd_cdc_if.h"
 #include "usbd_cdc_if.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -21,6 +21,8 @@ extern USBD_HandleTypeDef hUsbDeviceFS;
 static char s_service_response[320];
 static bool s_service_response_pending;
 static bool s_factory_window_closed;
+static bool s_update_enter;
+static uint32_t s_update_since;
 
 /* ====== Config ====== */
 #ifndef USB_LOG_BUDGET_MS
@@ -40,7 +42,7 @@ static inline int CDC_IsConfigured(void) {
 void USB_Send(const char *msg)
 {
     static uint8_t tx[256];
-    if (!msg || !CDC_IsConfigured() || s_service_response_pending) return;
+    if (!msg || !CDC_IsConfigured() || (s_service_response_pending || s_update_enter)) return;
     uint32_t key = __get_PRIMASK();
     __disable_irq();
     USBD_CDC_HandleTypeDef *cdc = hUsbDeviceFS.pClassData;
@@ -69,7 +71,7 @@ void USB_Printf(const char *fmt, ...)
 
 /* === Line buffer per sblocco semplice === */
 static volatile uint8_t  s_line_ready = 0;
-static char              s_line_buf[160];
+static char              s_line_buf[257];
 static volatile uint32_t s_line_len = 0;
 static bool s_line_discard;
 
@@ -140,8 +142,26 @@ void USB_ServiceTask(void)
         }
         return;
     }
-    char line[160];
+    if (s_update_enter)
+    {
+        if (!UpdateService_PhysicalAccess() || HAL_GetTick() - s_update_since >= 2000u)
+        {
+            s_update_enter = false;
+        }
+        else
+        {
+            UpdateService_TryReset();
+            return;
+        }
+    }
+    char line[sizeof s_line_buf];
     if (!USB_ServiceTakeLine(line, sizeof line)) return;
+    if (UpdateService_Cdc(line, s_service_response, sizeof s_service_response, &s_update_enter))
+    {
+        s_update_since = HAL_GetTick();
+        s_service_response_pending = true;
+        return;
+    }
     if (USB_ServiceBootQuery(line)) return;
     const char *response = "ERROR\r\n";
     bool brand_query = strcmp(line, "brand?") == 0;

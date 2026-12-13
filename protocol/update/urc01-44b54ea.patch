@@ -1,0 +1,36 @@
+--- a/Core/Src/fw_uploader.c
++++ b/Core/Src/fw_uploader.c
+@@ -90,6 +90,21 @@
+ static uint8_t target_valid(void)
+ {
+  const ST2FW_Metadata_t *m=&parser.metadata;
++ /* ADSW100: STM32H743 bank 2; Product 96 / Target 1. */
++ if (m->product_id == 96U && m->target_id == 1U)
++ {
++     uint32_t msp_adsw = Image_ReadU32(parser.vectors);
++     uint32_t reset_adsw = Image_ReadU32(parser.vectors + 4U);
++     return Image_ReadU32(m->descriptor + SDI1_VERSION_FLAGS_OFFSET) == SDI1_FLAG_VERSION_MMmmpp &&
++         m->link_address == 0x08100000U && m->vector_offset == 0x400U &&
++         m->commit_offset == 0x40U && m->commit_slot_size == 32U &&
++         m->canonical_size >= 0x69AU && m->canonical_size <= 0x100000U &&
++         (reset_adsw & 1U) && (reset_adsw & ~1U) >= 0x08100698U &&
++         (reset_adsw & ~1U) < 0x08100000U + m->canonical_size - 1U &&
++         m->physical_size <= 0x100000U &&
++         m->physical_size == ((m->canonical_size + 31U) & ~31U) &&
++         (msp_adsw & 7U) == 0U && msp_adsw > 0x24000000U && msp_adsw <= 0x2407FFE0U;
++ }
+  /* DRV_STG4: layout G474CE confermato, indipendente dalla geometria H743. */
+  if (m->product_id == 94U && m->target_id == 1U)
+  {
+@@ -177,9 +192,8 @@
+   if (r!=ST2FW_OK) { error(FW_FILE);break; }
+   status.metadata=parser.metadata;
+   if (!target_valid()) { error(FW_TARGET);break; }
+-  /* Il G474 riceve in polling: lasciare almeno 20 ms dopo TC per program/readback.
+-   * Il pacing richiesto resta disponibile per H743 e per le sessioni successive. */
+-  if (m->product_id == 94U && status.transfer_gap_ms < FW_TRANSFER_MS)
++  /* DRV_STG4 e ADSW100: almeno 20 ms dopo TC per program/readback in polling. */
++  if ((m->product_id == 94U || m->product_id == 96U) && status.transfer_gap_ms < FW_TRANSFER_MS)
+   {
+       status.transfer_gap_ms = FW_TRANSFER_MS;
+   }

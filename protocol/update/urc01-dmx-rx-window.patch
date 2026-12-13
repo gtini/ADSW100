@@ -1,0 +1,390 @@
+diff --git a/Core/Inc/dmx_tx.h b/Core/Inc/dmx_tx.h
+--- a/Core/Inc/dmx_tx.h
++++ b/Core/Inc/dmx_tx.h
+@@ -34,7 +34,8 @@
+  * A successful call clears the last error. Rejected calls do not alter the frame. */
+ DMX_TX_Result_t DMX_TX_SendFrame(uint8_t start_code, const uint8_t *data, uint16_t length);
+ /* Reservation spans inter-frame gaps. Ordinary/test SendFrame is refused while
+- * reserved; only this owner may send/release. Foreground only. */
++ * reserved; only this owner may send/release. ST2FW Start Code 0x91 also
++ * returns BUSY while the shared RS485 line is active. Foreground only. */
+ DMX_TX_Result_t DMX_TX_Reserve(const void *owner);
+ void DMX_TX_Release(const void *owner);
+ DMX_TX_Result_t DMX_TX_SendReservedFrame(const void *owner, uint8_t start_code, const uint8_t *data, uint16_t length);
+diff --git a/Core/Src/dmx_tx.c b/Core/Src/dmx_tx.c
+--- a/Core/Src/dmx_tx.c
++++ b/Core/Src/dmx_tx.c
+@@ -1,5 +1,6 @@
+ #include "legacy_work.h"
+ #include "dmx_tx.h"
++#include "dmx_fw_protocol.h"
+ #include "dmx_monitor.h"
+ #include "rdm_transport.h"
+ #include "sddp.h"
+@@ -16,6 +17,11 @@
+ #define DMX_TX_PRE_MARK_US    8U
+ #define DMX_TX_WATCHDOG_US    2000U
+ #define DMX_TX_IRQ_PRIORITY   0U
++#define FW_IDLE_LINE_MS        60U
++#define FW_WINDOW_MIN_US       80U
++#define FW_WINDOW_MAX_US       2500U
++#define FW_RX_FLAGS (USART_ISR_RXNE_RXFNE | USART_ISR_FE | USART_ISR_NE | USART_ISR_ORE | USART_ISR_PE)
++#define FW_RX_INTERRUPTS (USART_CR1_RXNEIE_RXFNEIE | USART_CR1_PEIE | USART_CR1_RE)
+ #define DMX_TX_BUFFER_SIZE    544U /* 513 bytes rounded to whole 32-byte cache lines */
+ 
+ typedef enum
+@@ -49,6 +55,14 @@
+ static uint32_t s_guard_us;
+ static uint8_t s_initialized;
+ static const void *s_owner;
++/* Only the ST2FW lease listens between transmitted frames. A complete level
++ * frame opens the peer's post-TC window; arbitrary traffic only marks busy. */
++static volatile struct
++{
++    uint32_t activity_ms, end_cycles;
++    uint16_t slots;
++    uint8_t active, start_code_pending;
++} firmware_rx;
+ static void StreamInit(void);
+ static uint8_t StreamNext(void);
+ 
+@@ -274,6 +288,74 @@
+     return DMX_TX_OK;
+ }
+ 
++static void FirmwareListen(void)
++{
++    USART_TypeDef *uart = huart4.Instance;
++    firmware_rx.slots = 0u;
++    firmware_rx.start_code_pending = 0u;
++    uart->RQR = USART_RQR_RXFRQ;
++    uart->ICR = USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF | USART_ICR_PECF;
++    SET_BIT(uart->CR3, USART_CR3_EIE);
++    SET_BIT(uart->CR1, FW_RX_INTERRUPTS);
++}
++
++static void FirmwareListenIRQ(void)
++{
++    USART_TypeDef *uart = huart4.Instance;
++    uint32_t flags = uart->ISR & FW_RX_FLAGS;
++    if (!flags)
++    {
++        return;
++    }
++    uint8_t byte = (uint8_t)uart->RDR;
++    firmware_rx.activity_ms = HAL_GetTick();
++    if (flags != USART_ISR_RXNE_RXFNE)
++    {
++        uart->ICR = USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF | USART_ICR_PECF;
++        firmware_rx.slots = 0u;
++        firmware_rx.start_code_pending = flags == (USART_ISR_FE | USART_ISR_RXNE_RXFNE) && byte == 0u;
++    }
++    else if (firmware_rx.start_code_pending)
++    {
++        firmware_rx.start_code_pending = 0u;
++        firmware_rx.slots = byte == 0u ? 1u : 0u;
++    }
++    else if (firmware_rx.slots != 0u)
++    {
++        if (++firmware_rx.slots == 513u)
++        {
++#ifdef STM32H743xx
++            firmware_rx.end_cycles = DWT->CYCCNT;
++#endif
++        }
++        else if (firmware_rx.slots > 513u)
++        {
++            firmware_rx.slots = 0u;
++        }
++    }
++}
++
++/* Called under the IRQ lock immediately before enabling DE. The normal
++ * packet window is deliberately shorter than ADSW100's 4 ms post-TC RX. */
++static uint8_t FirmwareCanTransmit(void)
++{
++    if ((huart4.Instance->ISR & (USART_ISR_BUSY | FW_RX_FLAGS)) ||
++        HAL_GPIO_ReadPin(GPIOD, GPIO_PIN_0) == GPIO_PIN_RESET)
++    {
++        return 0u;
++    }
++#ifdef STM32H743xx
++    uint32_t per_us = SystemCoreClock / 1000000u;
++    uint32_t age_cycles = DWT->CYCCNT - firmware_rx.end_cycles;
++    if (firmware_rx.slots == 513u && age_cycles >= FW_WINDOW_MIN_US * per_us &&
++        age_cycles < FW_WINDOW_MAX_US * per_us)
++    {
++        return 1u;
++    }
++#endif
++    return HAL_GetTick() - firmware_rx.activity_ms >= FW_IDLE_LINE_MS;
++}
++
+ static DMX_TX_Result_t send_frame(const void *owner, uint8_t start_code, const uint8_t *data, uint16_t length)
+ {
+     if (s_owner != owner) return DMX_TX_ERR_BUSY;
+@@ -285,6 +367,10 @@
+     if (s_state != DMX_STATE_IDLE)
+         return DMX_TX_ERR_BUSY;
+ 
++    if (firmware_rx.active && !FirmwareCanTransmit())
++    {
++        return DMX_TX_ERR_BUSY;
++    }
+     s_frame[0] = start_code;
+     if (length != 0U)
+         memcpy(&s_frame[1], data, length);
+@@ -296,6 +382,25 @@
+     if ((SCB->CCR & SCB_CCR_DC_Msk) != 0U)
+         SCB_CleanDCache_by_Addr((uint32_t *)s_frame, sizeof(s_frame));
+     __DSB();
++    if (firmware_rx.active)
++    {
++        uint32_t interrupts = __get_PRIMASK();
++        __disable_irq();
++        if (!FirmwareCanTransmit())
++        {
++            __set_PRIMASK(interrupts);
++            return DMX_TX_ERR_BUSY;
++        }
++        CLEAR_BIT(huart4.Instance->CR1, FW_RX_INTERRUPTS);
++        CLEAR_BIT(huart4.Instance->CR3, USART_CR3_EIE);
++        /* TX_GPIO_Mark already configured the idle pin when listening began. */
++        s_last_error = DMX_TX_OK;
++        s_state = DMX_STATE_PRE_MARK;
++        HAL_GPIO_WritePin(RDM_DIR_GPIO_Port, RDM_DIR_Pin, GPIO_PIN_SET);
++        Timer_Start(DMX_TX_PRE_MARK_US);
++        __set_PRIMASK(interrupts);
++        return DMX_TX_OK;
++    }
+     s_last_error = DMX_TX_OK;
+     s_state = DMX_STATE_PRE_MARK;
+     TX_GPIO_Mark();
+@@ -314,9 +419,51 @@
+     s_owner = owner; return DMX_TX_OK;
+ }
+ void DMX_TX_Release(const void *owner)
+-{ if (owner && s_owner == owner) s_owner = NULL; }
++{
++    if (owner && s_owner == owner)
++    {
++        if (firmware_rx.active)
++        {
++            uint32_t interrupts = __get_PRIMASK();
++            __disable_irq();
++            CLEAR_BIT(huart4.Instance->CR1, FW_RX_INTERRUPTS);
++            CLEAR_BIT(huart4.Instance->CR3, USART_CR3_EIE);
++            huart4.Instance->RQR = USART_RQR_RXFRQ;
++            huart4.Instance->ICR = USART_ICR_FECF | USART_ICR_NECF | USART_ICR_ORECF | USART_ICR_PECF;
++            firmware_rx.active = 0u;
++            __set_PRIMASK(interrupts);
++        }
++        s_owner = NULL;
++    }
++}
++
+ DMX_TX_Result_t DMX_TX_SendReservedFrame(const void *owner, uint8_t start_code, const uint8_t *data, uint16_t length)
+-{ return owner ? send_frame(owner, start_code, data, length) : DMX_TX_ERR_PARAM; }
++{
++    if (!owner)
++    {
++        return DMX_TX_ERR_PARAM;
++    }
++    if (s_owner != owner || s_state != DMX_STATE_IDLE)
++    {
++        return DMX_TX_ERR_BUSY;
++    }
++    if (start_code == DMX_FW_START_CODE && !firmware_rx.active)
++    {
++        GPIO_InitTypeDef gpio = {0};
++        gpio.Pin = GPIO_PIN_0;
++        gpio.Mode = GPIO_MODE_AF_PP;
++        gpio.Speed = GPIO_SPEED_FREQ_HIGH;
++        gpio.Alternate = GPIO_AF8_UART4;
++        HAL_GPIO_Init(GPIOD, &gpio);
++        TX_GPIO_Mark();
++        HAL_GPIO_WritePin(RDM_DIR_GPIO_Port, RDM_DIR_Pin, GPIO_PIN_RESET);
++        firmware_rx.activity_ms = HAL_GetTick();
++        firmware_rx.active = 1u;
++        FirmwareListen();
++        return DMX_TX_ERR_BUSY;
++    }
++    return send_frame(owner, start_code, data, length);
++}
+ 
+ /* Staging CPU-only separato dal buffer DMA D1 esistente: non riduce pool EW
+  * o framebuffer. Init esplicita del NOLOAD prima di armare qualsiasi TX. */
+@@ -794,6 +941,11 @@
+     {
+         return;
+     }
++    if (firmware_rx.active && (huart4.Instance->CR1 & USART_CR1_RXNEIE_RXFNEIE))
++    {
++        FirmwareListenIRQ();
++        return;
++    }
+     if (s_state == DMX_STATE_RDM_RX)
+     {
+         RDM_RXIRQ();
+@@ -854,6 +1006,11 @@
+         HAL_GPIO_WritePin(RDM_DIR_GPIO_Port, RDM_DIR_Pin, GPIO_PIN_RESET);
+         return;
+     }
++    if (firmware_rx.active)
++    {
++        /* Re-arm at physical TC, before releasing the transceiver. */
++        FirmwareListen();
++    }
+     HAL_GPIO_WritePin(RDM_DIR_GPIO_Port, RDM_DIR_Pin, GPIO_PIN_RESET);
+     if (s_guard_us != 0U)
+     {
+diff --git a/Core/Src/fw_uploader.c b/Core/Src/fw_uploader.c
+--- a/Core/Src/fw_uploader.c
++++ b/Core/Src/fw_uploader.c
+@@ -14,7 +14,9 @@
+ static ST2FW_Parser_t parser;
+ static FW_Status_t status;
+ static uint8_t session_counter, dmx_reserved, inflight, sent_command, cancel_requested, remote_started;
+-static uint8_t prepared;
++#define FW_BUS_WAIT_MS 3000u
++static uint8_t prepared, waiting_for_bus;
++static uint32_t bus_wait_at;
+ static uint16_t data_length, initiate_count, finalize_count;
+ static uint32_t phase_tick, last_tx_tick;
+ static uint32_t transfer_gap_ms=FW_TRANSFER_MS;
+@@ -38,6 +40,7 @@
+  if (p==FW_WAIT_BOOT) timeline.phase_end_us=DMX_TX_DiagNowUS();
+  if (p==FW_SEND_TRANSFER) timeline.wait_end_us=DMX_TX_DiagNowUS();
+ #endif
++ waiting_for_bus=0;
+  status.phase=p;phase_tick=now;
+ }
+ uint32_t FW_UploaderGetPacing(void) { return transfer_gap_ms; }
+@@ -90,7 +93,21 @@
+ {
+  if (!length) { error(FW_ARGUMENT);return; }
+  DMX_TX_Result_t r=DMX_TX_SendReservedFrame(&status,DMX_FW_START_CODE,slots,length);
+- if (r==DMX_TX_ERR_BUSY) return;
++ if (r==DMX_TX_ERR_BUSY)
++ {
++  uint32_t now=HAL_GetTick();
++  if (!waiting_for_bus)
++  {
++   bus_wait_at=now;
++   waiting_for_bus=1u;
++  }
++  else if (now-bus_wait_at>=FW_BUS_WAIT_MS)
++  {
++   error(FW_DMX);
++  }
++  return;
++ }
++ waiting_for_bus=0u;
+  if (r!=DMX_TX_OK) { error(FW_DMX);return; }
+  inflight=1;sent_command=command;
+  if (command==DMX_FW_INITIATE) remote_started=1;
+diff --git a/tests/dmx_reservation_test.py b/tests/dmx_reservation_test.py
+--- a/tests/dmx_reservation_test.py
++++ b/tests/dmx_reservation_test.py
+@@ -4,10 +4,49 @@
+ import subprocess,tempfile
+ repo=Path(__file__).resolve().parents[1]
+ src=(repo/'Core/Src/dmx_tx.c').read_text()
+-a=src.index('static DMX_TX_Result_t send_frame(')
++a=src.index('static void FirmwareListen(void)')
++state=src[src.index('static volatile struct\n{\n    uint32_t activity_ms, end_cycles;'):src.index('static void StreamInit(void);')]
++limits=src[src.index('#define FW_IDLE_LINE_MS'):src.index('#define DMX_TX_BUFFER_SIZE')]
+ b=src.index('DMX_TX_Result_t DMX_TX_GetLastError(',a)
+ code=r'''
+ #include "dmx_tx.h"
++#include "dmx_fw_protocol.h"
++#include <assert.h>
++#define STM32H743xx 1
++#define USART_ISR_BUSY (1u<<0)
++#define USART_ISR_RXNE_RXFNE (1u<<1)
++#define USART_ISR_FE (1u<<2)
++#define USART_ISR_NE (1u<<3)
++#define USART_ISR_ORE (1u<<4)
++#define USART_ISR_PE (1u<<5)
++#define USART_CR1_RXNEIE_RXFNEIE (1u<<6)
++#define USART_CR1_PEIE (1u<<7)
++#define USART_CR1_RE (1u<<8)
++#define USART_CR3_EIE (1u<<9)
++#define USART_RQR_RXFRQ (1u<<10)
++#define USART_ICR_FECF USART_ISR_FE
++#define USART_ICR_NECF USART_ISR_NE
++#define USART_ICR_ORECF USART_ISR_ORE
++#define USART_ICR_PECF USART_ISR_PE
++#define GPIO_PIN_0 1u
++#define GPIO_PIN_RESET 0u
++#define GPIOD 3u
++#define GPIO_MODE_AF_PP 4u
++#define GPIO_SPEED_FREQ_HIGH 5u
++#define GPIO_AF8_UART4 8u
++#define SET_BIT(v,bits) ((v) |= (bits))
++#define CLEAR_BIT(v,bits) ((v) &= ~(bits))
++typedef struct { uint32_t CR1, CR3, ISR, RQR, RDR, ICR; } USART_TypeDef;
++typedef struct { uint32_t Pin, Mode, Speed, Alternate; } GPIO_InitTypeDef;
++static USART_TypeDef regs;
++static struct { USART_TypeDef *Instance; } huart4 = {&regs};
++static struct { uint32_t CYCCNT; } core_cycles;
++static uint32_t SystemCoreClock=480000000u;
++#define DWT (&core_cycles)
++static unsigned line_high = 1u, de;
++static unsigned HAL_GPIO_ReadPin(unsigned port, unsigned pin) { (void)port; (void)pin; return line_high; }
++static void HAL_GPIO_Init(unsigned port, const GPIO_InitTypeDef *pin) { assert(port==GPIOD && pin->Pin==GPIO_PIN_0); }
++
+ #define __DMB() ((void)0)
+ static uint32_t test_tick;
+ static uint32_t HAL_GetTick(void) { return test_tick; }
+@@ -37,11 +76,11 @@
+ #define RDM_DIR_Pin 15
+ #define GPIO_PIN_SET 1
+ static void TX_GPIO_Mark(void) {}
+-static void HAL_GPIO_WritePin(unsigned p,unsigned n,unsigned v) {(void)p;assert(n==15&&v==1);}
++static void HAL_GPIO_WritePin(unsigned p,unsigned n,unsigned v) {(void)p;assert(n==15);de=v;}
+ static void Timer_Start(uint32_t n) {assert(n==8);}
+ static void SCB_CleanDCache_by_Addr(uint32_t *p,unsigned n) {(void)p;assert(n==544);}
+ '''
+-code+=src[a:src.index('DMX_TX_Result_t Legacy_TX_Begin',a)]+src[src.index('uint8_t DMX_TX_IsBusy(void)',a):b]+r'''
++code+=limits+state+src[a:src.index('DMX_TX_Result_t Legacy_TX_Begin',a)].replace('/* Staging CPU-only', '#undef STM32H743xx\n/* Staging CPU-only', 1)+src[src.index('uint8_t DMX_TX_IsBusy(void)',a):b]+r'''
+ int main(void) {
+  StreamInit();
+  static const int owner=0,stranger=0;uint8_t data[]={1,2,3};
+@@ -50,17 +89,33 @@
+  assert(DMX_TX_SendFrame(0,data,3)==DMX_TX_ERR_BUSY);
+  assert(DMX_TX_SendReservedFrame(&stranger,0x91,data,3)==DMX_TX_ERR_BUSY);
+  DMX_TX_Release(&stranger);assert(s_owner==&owner);
+- assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==0&&s_frame_length==4);
++ assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ test_tick=59;assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ line_high=0;test_tick=60;assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ line_high=1;regs.ISR=USART_ISR_BUSY;
++ assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ regs.ISR=USART_ISR_FE|USART_ISR_RXNE_RXFNE;regs.RDR=0;FirmwareListenIRQ();
++ regs.ISR=USART_ISR_RXNE_RXFNE;FirmwareListenIRQ();
++ for (unsigned i=0;i<512;i++){DWT->CYCCNT+=44*480;FirmwareListenIRQ();}
++ regs.ISR=0;
++ assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ DWT->CYCCNT+=2500*480;
++ assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY && !de);
++ regs.ISR=USART_ISR_FE|USART_ISR_RXNE_RXFNE;FirmwareListenIRQ();
++ regs.ISR=USART_ISR_RXNE_RXFNE;FirmwareListenIRQ();
++ for (unsigned i=0;i<512;i++){DWT->CYCCNT+=44*480;FirmwareListenIRQ();}
++ regs.ISR=0;DWT->CYCCNT+=100*480;
++ assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==0 && de && s_frame_length==4);
+  data[0]=99;assert(s_frame[0]==0x91&&s_frame[1]==1&&DMX_TX_IsBusy());
+  assert(DMX_TX_SendReservedFrame(&owner,0x91,data,3)==DMX_TX_ERR_BUSY);
+  s_state=DMX_STATE_IDLE; /* Physical TC/guard completed. Reservation remains. */
+  assert(DMX_TX_SendFrame(0,data,3)==DMX_TX_ERR_BUSY);
+  assert(DMX_TX_Reserve(&stranger)==DMX_TX_ERR_BUSY);
+- DMX_TX_Release(&owner);assert(!s_owner);
++ DMX_TX_Release(&owner);assert(!s_owner && !firmware_rx.active && !(regs.CR1 & FW_RX_INTERRUPTS));
+  assert(DMX_TX_SendFrame(0,data,3)==0&&s_frame[1]==99);
+  s_state=DMX_STATE_IDLE;s_initialized=0;
+  assert(DMX_TX_Reserve(&owner)==DMX_TX_ERR_NOT_INITIALIZED);
+- puts("PASS: actual DMX owner isolation across frame gaps, release, parameter checks, owned DMA buffer copy");
++ puts("PASS: DMX owner isolation, idle sensing, post-frame window, collision deferral and buffer copy");
+ }
+ '''
+ with tempfile.TemporaryDirectory(prefix='urc01-dmx-owner-') as tmp:

@@ -56,6 +56,8 @@ void DMX512UARTInterrupt(UART_HandleTypeDef *huart);
 /* Main: acquisisce il TX condiviso senza attese, 1..513 byte; timestamp DWT fine richiesta. */
 bool DMX512_SendPacket(const uint8_t *data, uint16_t count, bool discovery, uint32_t request_end);
 bool DMX512_TxBusy(void);
+bool DMX512_UpdateRxReady(void);
+void DMX512_FormatUpdateDiagnostics(char *out, size_t capacity);
 /* Main: proprietario RX/TX e contatore incrementato solo al vero TC (non timeout). */
 bool DMX512_BusBusy(void);
 bool DMX512_CanReply(void);

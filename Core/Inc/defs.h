@@ -16,9 +16,7 @@
 #define FW_VERSION_MINOR   6
 #define FW_VERSION_PATCH   0
 
-/* Assegnazione utente 15/11/2026: codice uploader/Product ID futuro96.
-   Prenotazione distinta dal Model ID RDM; Target/layout boot da definire. */
-#define ADSW_UPLOADER_PRODUCT_ID 96u
+#include "update_identity.h"
 
 // Codice di sblocco
 #define UNLOCK_CODE_1	1

@@ -1,0 +1,51 @@
+# Hook persistente per gli output gestiti da CubeIDE e per il boot indipendente.
+FACTORY_HEX := ADSW100.factory.hex
+FACTORY_COMPANIONS := ADSW100.boot.hex ADSW100.application.hex ADSW100.application.bin ADSW100.st2fw
+FACTORY_INPUTS := ../tools/package_firmware.py ../tools/st2fw_format.py \
+    ../Core/Boot/target_config.h ../Core/Inc/defs.h ../Core/Inc/update_identity.h \
+    ../protocol/update/device_catalog.json ../protocol/nfc/json/17FA_0060_00000001.json ../makefile.targets
+CUBE_BUILD_DIR := $(lastword $(notdir $(CURDIR)))
+
+ifeq ($(CUBE_BUILD_DIR),Release)
+secondary-outputs: $(FACTORY_HEX)
+
+WEB_ROM_DIR := Middlewares/Third_Party/LwIP/src/apps/http
+WEB_ROM_FILES := $(addprefix ../WebUI/,index.html style.css app.js http.js vendor/bootstrap.min.css)
+../$(WEB_ROM_DIR)/fsdata.inc: ../WebUI/generate_fsdata.py $(WEB_ROM_FILES)
+	python3 -B $<
+
+./$(WEB_ROM_DIR)/fs.o: ../$(WEB_ROM_DIR)/fsdata.inc
+endif
+
+.PHONY: update-artifacts check-boot force-update-package update-clean
+update-artifacts: $(FACTORY_HEX)
+
+# Il submake controlla tutte le dipendenze boot; l'ELF cambia data solo se rilinkato.
+.boot/ADSW100.boot.elf: check-boot
+	$(MAKE) -C .. -f Core/Boot/Makefile OUT="$(CUBE_BUILD_DIR)/.boot"
+	@test -f $@
+
+$(FACTORY_HEX): $(BUILD_ARTIFACT) .boot/ADSW100.boot.elf $(FACTORY_INPUTS)
+	python3 -B ../tools/package_firmware.py --build-dir "$(CURDIR)"
+
+# Un'unica invocazione rigenera anche un output secondario assente con make -j.
+ifneq ($(filter-out $(wildcard $(FACTORY_COMPANIONS)),$(FACTORY_COMPANIONS)),)
+$(FACTORY_HEX): force-update-package
+endif
+
+$(FACTORY_COMPANIONS): | $(FACTORY_HEX)
+	@test -f $@
+
+clean: update-clean
+update-clean:
+	$(RM) .boot .update $(FACTORY_HEX) $(FACTORY_COMPANIONS)
+
+.update/%.o: ../Core/Update/%.c ../makefile.defs
+	@mkdir -p $(@D)
+	arm-none-eabi-gcc $(UPDATE_APP_FLAGS) -MMD -MP -c $< -o $@
+
+.update/update_service.o: ../Core/Src/update_service.c ../makefile.defs
+	@mkdir -p $(@D)
+	arm-none-eabi-gcc $(UPDATE_APP_FLAGS) -MMD -MP -c $< -o $@
+
+-include $(UPDATE_APP_OBJECTS:.o=.d) $(UPDATE_SERVICE_FALLBACK:.o=.d)

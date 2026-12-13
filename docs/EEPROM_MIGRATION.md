@@ -1,5 +1,9 @@
 # EEPROM: compatibilità e migrazione Videlio
 
+## Prima installazione del bootloader e aggiornamenti SDU1/DMX
+
+La migrazione di questa fase riguarda soltanto la Flash interna. Il boot risiede in bank 1 settore 0 e l’aggiornamento operativo scrive esclusivamente in bank 2. Il marker di ingresso occupa i registri di backup STM32 BKP30/BKP31 e viene consumato al reset. EEPROM, EUI e metadati NFC mantengono le API, la mappa e i criteri di lettura già definiti. L’applicazione rilocata continua a eseguire il proprio avvio e ad applicare le regole legacy dopo il salto. Un bus I²C1 indisponibile può fermare tale avvio e il recupero può partire dall’encoder premuto durante RESET. Il collaudo di prima installazione include il confronto dei 128 byte e dei dati identitari prima e dopo, senza invocare Init Memory. Vedere [procedura e matrice di banco](../protocol/update/README.md#prima-installazione-e-recupero).
+
 ## Bus clear sperimentale al boot
 
 La build opt-in sospende l’accesso alla configurazione quando il bus rimane bloccato. Pur senza inviare indirizzi o dati, clock e STOP possono completare una transazione slave interrotta. Il confronto fisico della configurazione, dei metadati NFC e dell’EUI prima e dopo la prova è parte del [collaudo](AUDIT.md#bus-clear-sperimentale-al-boot).

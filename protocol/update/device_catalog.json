@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "mcus": {
+    "stm32h743-2m": {
+      "vendor": 1,
+      "family": 1,
+      "device": 1104,
+      "flash_base": 134217728,
+      "flash_bytes": 2097152,
+      "program_bytes": 32
+    },
+    "stm32g474-512k": {
+      "vendor": 1,
+      "family": 2,
+      "device": 1129,
+      "flash_base": 134217728,
+      "flash_bytes": 524288,
+      "program_bytes": 8
+    },
+    "stm32g474-256k": {
+      "vendor": 1,
+      "family": 2,
+      "device": 1129,
+      "flash_base": 134217728,
+      "flash_bytes": 262144,
+      "program_bytes": 8
+    }
+  },
+  "devices": {
+    "adsw100": {
+      "label": "ADSW100",
+      "manufacturer": 6138,
+      "model": 96,
+      "product": 96,
+      "target": 1,
+      "mcu": "stm32h743-2m",
+      "app_start": 135266304,
+      "app_limit": 136314880,
+      "min_boot": 196608,
+      "regions": [
+        [
+          0,
+          131072,
+          1,
+          1,
+          1
+        ],
+        [
+          131072,
+          131072,
+          7,
+          1,
+          3
+        ],
+        [
+          1048576,
+          131072,
+          8,
+          2,
+          2
+        ]
+      ],
+      "protocol": 1,
+      "protocol_version": 1,
+      "capabilities": 1,
+      "transports": 3,
+      "block_bytes": 480,
+      "gap_ms": 20,
+      "wait_ms": 7000
+    },
+    "rsh7": {
+      "label": "RSH7",
+      "manufacturer": 518,
+      "model": 1,
+      "product": 1381189687,
+      "target": 1,
+      "mcu": "stm32h743-2m",
+      "app_start": 134479872,
+      "app_limit": 136314880,
+      "min_boot": 196608,
+      "regions": [
+        [
+          0,
+          131072,
+          2,
+          1,
+          1
+        ],
+        [
+          262144,
+          131072,
+          6,
+          1,
+          2
+        ],
+        [
+          1048576,
+          131072,
+          8,
+          2,
+          2
+        ]
+      ],
+      "protocol": 1,
+      "protocol_version": 1,
+      "capabilities": 1,
+      "transports": 3,
+      "block_bytes": 480,
+      "gap_ms": 20,
+      "wait_ms": 7000
+    },
+    "drv-stg4": {
+      "label": "DRV_STG4",
+      "manufacturer": 518,
+      "model": 94,
+      "product": 94,
+      "target": 1,
+      "mcu": "stm32g474-512k",
+      "app_start": 134250496,
+      "app_limit": 134737920,
+      "min_boot": 65536,
+      "regions": [
+        [
+          0,
+          2048,
+          16,
+          1,
+          1
+        ],
+        [
+          32768,
+          2048,
+          112,
+          1,
+          2
+        ],
+        [
+          262144,
+          2048,
+          126,
+          2,
+          2
+        ],
+        [
+          520192,
+          2048,
+          2,
+          2,
+          3
+        ]
+      ],
+      "protocol": 1,
+      "protocol_version": 1,
+      "capabilities": 1,
+      "transports": 3,
+      "block_bytes": 480,
+      "gap_ms": 20,
+      "wait_ms": 7000
+    },
+    "urc01": {
+      "label": "URC01",
+      "manufacturer": 518,
+      "model": 256,
+      "product": 95,
+      "target": 1,
+      "mcu": "stm32h743-2m",
+      "app_start": 134479872,
+      "app_limit": 136314880,
+      "min_boot": 196609,
+      "regions": [
+        [
+          0,
+          131072,
+          2,
+          1,
+          1
+        ],
+        [
+          262144,
+          131072,
+          6,
+          1,
+          2
+        ],
+        [
+          1048576,
+          131072,
+          8,
+          2,
+          2
+        ]
+      ],
+      "protocol": 1,
+      "protocol_version": 1,
+      "capabilities": 1,
+      "transports": 6,
+      "block_bytes": 0,
+      "gap_ms": 0,
+      "wait_ms": 0
+    }
+  }
+}

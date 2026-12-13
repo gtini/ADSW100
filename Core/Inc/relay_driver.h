@@ -38,6 +38,10 @@ void     InitRelay(void);
 void     RelayTask(void);
 /* ISR TIM6, servizio non bloccante delle bobine. */
 void Relay_PulseService1ms(void);
+/* Snapshot main: true mentre una bobina è in fase di impulso. */
+bool Relay_PulseActive(void);
+/* Main: sospende solo nuovi impulsi. TIM6 completa sempre quelli in corso. */
+void Relay_HoldPulses(bool hold);
 /* Main: comando retrigger recente; nessun feedback dal relè o dal monostabile. */
 bool Relay_EnableCommandActive(void);
 

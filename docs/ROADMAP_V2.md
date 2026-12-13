@@ -28,7 +28,7 @@
 - [x] Acquisire il blocco NDEF incompleto e verificare il recupero conservativo con E8 sul dump esatto tramite test host e build ARM.
 - [ ] Programmare sul banco la build di recupero, verificare SYNCED/A5 con E8 già pendente e rileggere lo SNAPSHOT da URC01.
 - [ ] Collaudo hardware con URC01, transazioni RF, readback e persistenza. Seguire [NFC_PROTOCOL.md](NFC_PROTOCOL.md).
-- [ ] Preparare il primo ST2FW ADSW100 con catalogo incorporato quando saranno definiti SDI1/SDC1, Target ID e layout applicativo.
+- [x] Generare ST2FW ADSW100 v3 con SDI1/SDC1 e catalogo 17FA:0060 rev. 1 nella fase bootloader.
 
 ## Aggiornamento banco: USB DFU / ROM9.1 — 22 novembre 2026
 
@@ -325,7 +325,7 @@ Verifica: USB enumerazione/trasferimenti, I²C, DMX e rete sotto carico; confron
 - [ ] Verificare Manufacturer ESTA e OEM Art-Net realmente assegnati per ogni brand; nessun ID inventato.
 - [x] Censire INI e ID successivi:94 DRV_STG4 e95 URC01 occupati;96 assegnato ad ADSW100/NODIM01 e registrato.
 - [x] Registrare distintamente Model ID RDM96 e codice uploader/Product futuro96; UID invariato.
-- [ ] Definire Target/layout ST2FW nella fase bootloader.
+- [x] Definire Target 1 e layout ST2FW nella fase bootloader.
 
 Verifica: tutte le tre identità e fallback su brand invalido senza convertire automaticamente EEPROM corrotte. Rischio: copiare numerazione brand diversa di RSH7.
 
@@ -358,16 +358,34 @@ Resta il [collaudo su dispositivo](../WebUI/README.md#collaudo-su-banco), inclus
 
 ## Fase 8 — bootloader e firmware update
 
-- [ ] Riutilizzare boot H743 RSH7, verificando revisione e dipendenze build/linker/finalizzatore.
-- [ ] Definire layout ADSW100, descriptor, commit, CRC, vettori e protezione area boot; layout RSH7 è solo riferimento.
-- [ ] USB CDC: protocollo, identity, richiesta boot, trasferimento, validazione e recovery.
-- [ ] DMX tramite URC01: scegliere protocollo compatibile verificato e distinguere ST2 legacy da ST2FWv2.
-- [ ] Assegnare ID realmente libero dopo censimento e aggiornarne i registri/INI autorizzati; nessuna assegnazione in questa fase.
-- [ ] Garantire relè/bobine sicuri durante boot/flash e recupero dopo power-cut o immagine errata.
-- [ ] Predisporre punti di estensione Ethernet senza implementare aggiornamento Ethernet.
-- [ ] Test immagine altro prodotto/target, CRC errato, trasferimento interrotto e downgrade secondo politica approvata.
+- [x] A. Layout H743 a bank separati, boot standalone, app rilocata, SDI1/SDC1, validazione vettori/CRC e pacchetto ST2FW v3 con catalogo NFC.
+- [x] B. USB CDC SDU1 con ingresso fisico da app, riconnessione per UID, motore Flash comune e verifica del commit. Client CLI e verifica post-reset.
+- [x] C. Ricezione DMX broadcast Studio Due, ingresso dai tre ruoli e patch URC01 verificata con simulazione del motore e pacchetto ADSW100.
+- [x] D. CDC strutturato, API legacy conservate, patch di integrazione Workbench preparata.
+- [x] Registrare Product 96 già assegnato e Target 1 confermato il 12 dicembre 2026.
+- [x] Generare automaticamente `ADSW100.factory.hex` dalla build Release e verificare a livello host il flusso di programmazione unica.
+- [ ] Applicare e validare le patch nei repository ufficiali URC01 e Suite con le relative build.
+- [ ] Collaudare a banco prima installazione, USB CDC/DMX, power-cut Flash, ECC e watchdog, stato bobine, EEPROM e avvio caldo I²C.
 
-Verifica: flash/recovery USB e DMX da URC01 su hardware, senza cancellare boot valido né EEPROM. Rischio: firmware e linker attuali occupano la flash dalla base, il solo comando USB non crea un bootloader.
+Layout, procedure e matrice CDC sono nel [contratto aggiornamento](../protocol/update/README.md).
+
+## ST2FW v4 e Uploader universale — 13 dicembre 2026
+
+- [x] Definire piano MCU/Flash/trasporto nel file, catalogo profili e controlli streaming.
+- [x] Rimuovere la selezione delle geometrie per prodotto dal percorso Uploader DMX.
+- [x] Verificare ADSW100, DRV_STG4, RSH7 e prodotto simulato con lo stesso eseguibile URC01.
+- [x] Allineare il Builder Python e il codec Workbench. Confrontare gli output sui BIN reali.
+- [ ] Collaudare a banco un ciclo USB e DMX completo per ciascun target e il recupero a seguito di interruzione.
+
+[Specifica ST2FW v4](../protocol/update/ST2FW_V4.md).
+
+### Aggiornamento DMX remoto ADSW100
+
+- [x] Ingresso automatico da INITIATE con encoder rilasciato e cessione RS485 dopo TC. Arresto controllato delle nuove richieste alle bobine dopo la sequenza valida.
+- [x] Compatibilità di pacchetto ST2FW v4 e frame DMX con URC01, verifica di Flash, CRC e commit nel boot ADSW100.
+- [ ] Collaudare a banco l’aggiornamento in DMX IN con URC01 attuale, la selezione di gruppo, PE4, watchdog, reset e recupero dopo interruzione. Misurare separatamente DE e finestre RX dei Node prima di considerare l’uso in trasmissione.
+
+Con URC01 attuale la programmazione da un ruolo Node richiede il passaggio a DMX IN. [Procedura DMX e criteri di banco](../protocol/update/README.md:80)
 
 ## Fase 9 — validazione e rilascio
 

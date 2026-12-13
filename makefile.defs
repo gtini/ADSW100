@@ -1,0 +1,15 @@
+# Il target da terminale coincide con Build Project di CubeIDE.
+.DEFAULT_GOAL := all
+
+# Il parser DMX e il validatore SDI1 sono condivisi fra due link indipendenti.
+UPDATE_APP_NAMES := dmx_fw_protocol crc32 image_validation
+UPDATE_APP_OBJECTS := $(addprefix .update/,$(addsuffix .o,$(UPDATE_APP_NAMES)))
+USER_OBJS += $(UPDATE_APP_OBJECTS)
+UPDATE_SERVICE_FALLBACK := $(if $(filter ./Core/Src/update_service.o,$(OBJS)),,.update/update_service.o)
+USER_OBJS += $(UPDATE_SERVICE_FALLBACK)
+UPDATE_APP_FLAGS := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard -std=c11 -Os -g3 \
+    -Wall -ffunction-sections -fdata-sections -DSTM32H743xx -DUSE_HAL_DRIVER -DUSE_PWR_LDO_SUPPLY \
+    -I../Core/Inc -I../Drivers/CMSIS/Include -I../Drivers/CMSIS/Device/ST/STM32H7xx/Include \
+    -I../Drivers/STM32H7xx_HAL_Driver/Inc \
+    -I../LWIP/App -I../LWIP/Target -I../Middlewares/Third_Party/LwIP/src/include \
+    -I../Middlewares/Third_Party/LwIP/system

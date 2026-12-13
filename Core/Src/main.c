@@ -697,6 +697,11 @@ int main(void)
 
   /* USER CODE BEGIN 1 */
   Startup_RecordEntry();
+  /* Vettori dell'app rilocata, anche con avvio diretto da debugger. */
+  extern const uint32_t g_pfnVectors[];
+  SCB->VTOR = (uint32_t)(uintptr_t)g_pfnVectors;
+  __DSB();
+  __ISB();
 
 	MPU_Config();
 	SCB_EnableICache();

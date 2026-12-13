@@ -44,7 +44,7 @@ _Min_Stack_Size = 0x400; /* required amount of stack */
 /* Specify the memory areas */
 MEMORY
 {
-  FLASH (rx)     : ORIGIN = 0x08000000, LENGTH = 2048K
+  FLASH (rx)     : ORIGIN = 0x08100400, LENGTH = 1023K
   DTCMRAM (xrw)  : ORIGIN = 0x20000000, LENGTH = 128K
   RAM_D1 (xrw)   : ORIGIN = 0x24000000, LENGTH = 512K
   RAM_D2 (xrw)   : ORIGIN = 0x30000000, LENGTH = 288K
@@ -62,6 +62,8 @@ SECTIONS
     KEEP(*(.isr_vector)) /* Startup code */
     . = ALIGN(4);
   } >FLASH
+  ASSERT((ADDR(.isr_vector) & 0x3FF) == 0, "VTOR deve essere allineato a 1024 byte")
+  ASSERT(SIZEOF(.isr_vector) == 0x298, "Dimensione vettori diversa dalla baseline H743")
 
   /* The program code and other data goes into FLASH */
   .text :
